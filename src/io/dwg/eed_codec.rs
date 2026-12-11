@@ -93,6 +93,12 @@ pub(crate) fn encode_values_with_encoding(
             XDataValue::BinaryData(data) => {
                 // Each item length is a single byte; split oversized blobs into
                 // consecutive code-4 chunks (matching the DXF multi-1004 form).
+                // An empty blob is one zero-length chunk, not none: zero chunks
+                // would drop the group from the record entirely.
+                if data.is_empty() {
+                    b.push(4);
+                    b.push(0);
+                }
                 for chunk in data.chunks(255) {
                     b.push(4);
                     b.push(chunk.len() as u8);
@@ -376,6 +382,23 @@ mod tests {
     #[test]
     fn roundtrip_wide() {
         roundtrip(true);
+    }
+
+    #[test]
+    fn empty_binary_data_survives_a_round_trip() {
+        // An empty code-4 chunk (a DXF 1004 group with no bytes) encodes to
+        // one zero-length chunk, not to nothing: zero chunks would drop the
+        // group from the record entirely.
+        let values = vec![
+            XDataValue::ControlString("{".to_string()),
+            XDataValue::BinaryData(vec![]),
+            XDataValue::ControlString("}".to_string()),
+        ];
+        for wide in [true, false] {
+            let bytes = encode_values(wide, &values, |_| 0);
+            let decoded = decode_values(&bytes, wide, |_| None).expect("decode");
+            assert_eq!(decoded, values, "wide={wide}");
+        }
     }
 
     #[test]
