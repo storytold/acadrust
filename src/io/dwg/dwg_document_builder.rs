@@ -8544,6 +8544,20 @@ mod tests {
     use crate::classes::DxfClass;
 
     #[test]
+    fn null_dimstyle_handle_means_the_current_dimstyle() {
+        // R14 writers emit a null dimstyle handle on dimensions that use the
+        // current style (mgh_010d298d-f4b: table STANDARD, dimensions null).
+        // Resolving it through the current dimstyle keeps the reference in
+        // the table's own spelling instead of the hardcoded fallback.
+        let mut maps = HandleMaps::new();
+        maps.dim_styles.insert(5642, "STANDARD".to_string());
+        maps.current_dimstyle_handle = 5642;
+        assert_eq!(maps.dimstyle_name(0), "STANDARD");
+        assert_eq!(maps.dimstyle_name(5642), "STANDARD");
+        assert_eq!(maps.dimstyle_name(9999), "Standard", "unknown handles keep the fallback");
+    }
+
+    #[test]
     fn unknown_object_type_name_uses_class_dxf_name() {
         let mut document = CadDocument::new();
         document.classes.clear();
