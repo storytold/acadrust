@@ -1074,7 +1074,10 @@ fn prepare_roundtrip_records(document: &mut std::borrow::Cow<'_, CadDocument>) {
                     "ACAD_ROUNDTRIP_2008_TABLESTYLE_CELLSTYLEMAP",
                     Some(ObjectType::DataObject(_)),
                 ) => !is_visual_style,
-                ("ACAD_XREC_ROUNDTRIP", Some(ObjectType::XRecord(record))) => {
+                // A visual style's round-trip record arrived with the source (AutoCAD writes
+                // it into R2010+ files too), so it is kept as read; only the table style
+                // down-save records below are redundant at this version.
+                ("ACAD_XREC_ROUNDTRIP", Some(ObjectType::XRecord(record))) if !is_visual_style => {
                     let prefix = if is_visual_style {
                         "RTVS"
                     } else {

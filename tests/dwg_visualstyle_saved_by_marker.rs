@@ -153,3 +153,48 @@ fn r2010_and_later_write_no_marker() {
     let read = read_back(&doc);
     assert_eq!(acad_values(&read), round_trip_pairs());
 }
+
+/// A visual style's `ACAD_XREC_ROUNDTRIP` record that arrived with the source
+/// file (AutoCAD writes one into R2018 DWGs too: its RTVS flags ride along
+/// with the native R2010+ properties) is kept on an R2010+ save, dictionary
+/// and record included. Dropping it as redundant loses objects AutoCAD wrote.
+#[test]
+fn round_trip_record_from_the_source_survives_an_r2010_save() {
+    use acadrust::objects::{XRecordEntry, XRecordValue};
+    // Start from a style as a reader produces one (58 typed properties), not
+    // a hand-built property list the writer and reader would type differently.
+    let (seed, _) = styled(DxfVersion::AC1032, Vec::new());
+    let mut doc = read_back(&seed);
+    let handle = probe(&doc);
+    let record = doc.ensure_xrecord(handle, "ACAD_XREC_ROUNDTRIP");
+    if let Some(ObjectType::XRecord(xrecord)) = doc.objects.get_mut(&record) {
+        xrecord.entries = vec![
+            XRecordEntry {
+                code: 102,
+                value: XRecordValue::String("RTVSPropertyOp33".to_string()),
+            },
+            XRecordEntry {
+                code: 70,
+                value: XRecordValue::Int16(1),
+            },
+        ];
+    }
+    let read = read_back(&doc);
+    let style = match read.objects.get(&probe(&read)) {
+        Some(ObjectType::VisualStyle(style)) => style,
+        _ => panic!("visual style read back"),
+    };
+    let dictionary = style.xdictionary_handle.expect("the style keeps its extension dictionary");
+    let entries = match read.objects.get(&dictionary) {
+        Some(ObjectType::Dictionary(dict)) => dict.entries.clone(),
+        _ => panic!("extension dictionary read back"),
+    };
+    let (_, child) = entries
+        .iter()
+        .find(|(name, _)| name == "ACAD_XREC_ROUNDTRIP")
+        .expect("the round-trip entry read back");
+    match read.objects.get(child) {
+        Some(ObjectType::XRecord(xrecord)) => assert_eq!(xrecord.entries.len(), 2, "the record read back as written"),
+        _ => panic!("round-trip record read back"),
+    }
+}

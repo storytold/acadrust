@@ -10217,7 +10217,9 @@ impl<'a> SectionReader<'a> {
                 }
             } else if pair.code == 0 && pair.value_string == "BLOCK_RECORD" {
                 self.reader.record_xdata(true);
-                if let Some((block_record, reactors)) = self.read_block_record_entry()? {
+                if let Some((block_record, reactors)) =
+                    self.read_block_record_entry(document.version)?
+                {
                     if !reactors.is_empty() && !block_record.handle.is_null() {
                         document
                             .reactors_by_handle
@@ -10277,13 +10279,15 @@ impl<'a> SectionReader<'a> {
         Ok(())
     }
 
-    fn read_block_record_entry(&mut self) -> Result<Option<(BlockRecord, Vec<Handle>)>> {
+    fn read_block_record_entry(
+        &mut self,
+        dxf_version: DxfVersion,
+    ) -> Result<Option<(BlockRecord, Vec<Handle>)>> {
         let mut block_record = BlockRecord::new("*Model_Space");
         let mut reactors = Vec::new();
         let mut group = String::new();
         // Pre-R2007 files carry the units as ACAD `DesignCenter Data`
         // xdata `{ <version> <units> }` instead of group 70.
-        let mut units_seen = false;
         let mut design_center: Option<Vec<i16>> = None;
 
         while let Some(pair) = self.reader.read_pair()? {
@@ -10300,12 +10304,8 @@ impl<'a> SectionReader<'a> {
                 1070 => {
                     if let (Some(values), Some(value)) = (design_center.as_mut(), pair.as_i16()) {
                         values.push(value);
-                        if values.len() == 2 && !units_seen {
-                            block_record.units = value;
-                        }
                     }
                 }
-                70 => units_seen = true,
                 _ => {}
             }
 
@@ -10364,6 +10364,18 @@ impl<'a> SectionReader<'a> {
                 // Block preview image (BMP), split over several 310 groups.
                 310 => append_hex_bytes(&mut block_record.preview_data, &pair.value_string),
                 _ => {}
+            }
+        }
+
+        // Pre-R2007 units arrive only in the DesignCenter xdata. A present
+        // but zero group 70 does not suppress them (mirrors the DWG
+        // reader): a writer that emits both with 70 = 0 must not lose the
+        // units, or a later save regenerates the xdata list from zero.
+        // From R2007 on, group 70 is authoritative and a stale DesignCenter
+        // list carried in the xdata must not override an authored zero.
+        if block_record.units == 0 && dxf_version < DxfVersion::AC1021 {
+            if let Some(&units) = design_center.as_ref().and_then(|values| values.get(1)) {
+                block_record.units = units;
             }
         }
 
@@ -17304,6 +17316,13 @@ impl<'a> SectionReader<'a> {
         shape.insertion_point = insertion_point.get_point().unwrap_or(Vector3::zero());
         if let Some(n) = normal.get_point() {
             shape.normal = n;
+        }
+        // A numeric group 2 is the shape index DWG stores (shape_number): names that are
+        // not numbers stay names (DWG then stores 0, as the file's own index is unknown).
+        if shape.shape_number == 0 {
+            if let Ok(n) = shape.shape_name.trim().parse::<i32>() {
+                shape.shape_number = n;
+            }
         }
 
         Ok(Some(shape))
