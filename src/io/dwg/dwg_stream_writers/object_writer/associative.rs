@@ -358,13 +358,7 @@ impl<'a> DwgObjectWriter<'a> {
         for location in item.location {
             self.writer.write_bit_long(location);
         }
-        let has_first = item.flags & 0x08 != 0 || item.first_handle.is_some();
-        let flags = if has_first {
-            item.flags | 0x08
-        } else {
-            item.flags
-        };
-        self.writer.write_bit_long(flags);
+        self.writer.write_bit_long(item.flags);
         if item.uses_default_transform {
             self.writer.write_3bit_double(item.x_direction);
         } else {
@@ -377,13 +371,11 @@ impl<'a> DwgObjectWriter<'a> {
                 self.writer.write_bit_double(value);
             }
         }
-        if has_first {
-            self.write_assoc_handle(
-                DwgReferenceType::SoftPointer,
-                item.first_handle.unwrap_or(Handle::NULL),
-            );
-        }
-        if flags & 0x10 != 0 {
+        self.write_assoc_handle(
+            DwgReferenceType::SoftPointer,
+            item.first_handle.unwrap_or(Handle::NULL),
+        );
+        if item.flags & 0x10 != 0 {
             self.write_assoc_handle(
                 DwgReferenceType::SoftPointer,
                 item.second_handle.unwrap_or(Handle::NULL),
@@ -876,18 +868,18 @@ impl<'a> DwgObjectWriter<'a> {
                 self.writer.write_bit_short(value.class_version);
                 self.writer.write_bit(value.enabled);
                 let subent = &value.persistent_subent;
-                if self.version.r2013_plus(self.dxf_version) {
-                    self.writer.write_bit(subent.leading_flag);
-                    self.writer.write_bit_long(
-                        AssocPersistentSubentId::code_for_class_name(&subent.class_name)
-                            .unwrap_or(subent.class_code),
-                    );
-                    for item in &subent.values {
-                        self.writer.write_bit_long(*item);
-                    }
-                } else {
-                    self.writer
-                        .write_variable_text(subent.resolved_class_name());
+                // Numeric compact form at every version: the variable-text
+                // form written here for pre-2013 files is refused on load by
+                // DWG TrueView (ErrorStatus=53), while AutoCAD's own pre-2013
+                // files use the text form its reader accepts. Strict readers
+                // accept the compact form regardless of file version.
+                self.writer.write_bit(subent.leading_flag);
+                self.writer.write_bit_long(
+                    AssocPersistentSubentId::code_for_class_name(&subent.class_name)
+                        .unwrap_or(subent.class_code),
+                );
+                for item in &subent.values {
+                    self.writer.write_bit_long(*item);
                 }
                 self.writer.write_bit(subent.dependent_on_compound_object);
             }

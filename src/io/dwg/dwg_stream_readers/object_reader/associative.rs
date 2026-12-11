@@ -180,11 +180,14 @@ fn read_dependency(reader: &mut DwgMergedReader) -> AssocDependency {
 /// read is bounded before it is attempted.
 fn read_persistent_subent(
     reader: &mut DwgMergedReader,
-    version: DwgVersion,
-    dxf_version: DxfVersion,
+    _version: DwgVersion,
+    _dxf_version: DxfVersion,
 ) -> AssocPersistentSubentId {
-    let compact_layout = version.r2013_plus(dxf_version)
-        && reader.text_remaining_bits() == 0
+    // The compact numeric form is used at every version by this writer (and
+    // by AutoCAD from R2013 on); older files carry the class name as text.
+    // In an object slice the text form is the only text before this point,
+    // so its presence distinguishes the two without a version gate.
+    let compact_layout = reader.text_remaining_bits() == 0
         // The known compact class codes (1, 3 and 5) use a one-byte BL
         // payload: leading flag + 2-bit prefix + 8-bit code + compound flag.
         // With fewer bits left, prefer the text form so a lone compound flag
@@ -613,7 +616,7 @@ fn read_array_item(reader: &mut DwgMergedReader) -> AssocArrayItem {
         x_direction,
         transform,
         relative_transform,
-        first_handle: (flags & 0x08 != 0).then(|| handle(reader)),
+        first_handle: Some(handle(reader)),
         second_handle: (flags & 0x10 != 0).then(|| handle(reader)),
     }
 }
