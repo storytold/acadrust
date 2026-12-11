@@ -3511,7 +3511,95 @@ fn dimension_overrides_from_dwg_header_current_vars_survive_to_dxf() {
     // The override values themselves (DIMTXT 140 -> 2.5), as DXF code/value pairs.
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     let has_pair = lines
-        .windows(2)
-        .any(|w| w[0] == "140" && w[1] == "2.5");
+        .windows(4)
+        .any(|w| w[0] == "1070" && w[1] == "140" && w[2] == "1040" && w[3] == "2.5");
     assert!(has_pair, "DIMTXT override 140 -> 2.5 missing from DSTYLE list");
+}
+
+// ── Dimension DSTYLE overrides ──────────────────────────────────────────────
+
+fn dimension_with_overrides() -> DimensionLinear {
+    use acadrust::entities::dimension::{DimensionOverride, DimensionOverrideValue};
+    let mut dim = DimensionLinear::new(Vector3::new(0.0, 0.0, 0.0), Vector3::new(10.0, 0.0, 0.0));
+    dim.base.overrides = vec![
+        DimensionOverride {
+            code: 41,
+            value: DimensionOverrideValue::Real(3.0),
+        },
+        DimensionOverride {
+            code: 271,
+            value: DimensionOverrideValue::Int(2),
+        },
+    ];
+    dim
+}
+
+fn first_dimension(doc: &CadDocument) -> DimensionBase {
+    doc.entities()
+        .find_map(|e| match e {
+            EntityType::Dimension(d) => Some(d.base().clone()),
+            _ => None,
+        })
+        .expect("document has a dimension")
+}
+
+#[test]
+fn dimension_dstyle_overrides_roundtrip_dxf() {
+    use acadrust::entities::dimension::DimensionOverrideValue;
+    let mut doc = CadDocument::new();
+    doc.add_entity(EntityType::Dimension(Box::new(Dimension::Linear(
+        dimension_with_overrides(),
+    ))))
+    .unwrap();
+
+    let bytes = DxfWriter::new(&doc).write_to_vec().unwrap();
+    let text = String::from_utf8(bytes.clone()).unwrap();
+    assert!(
+        text.contains("DSTYLE"),
+        "DXF writer must emit the ACAD DSTYLE override list"
+    );
+
+    let back = DxfReader::from_reader(Cursor::new(bytes))
+        .unwrap()
+        .read()
+        .unwrap();
+    let base = first_dimension(&back);
+    assert_eq!(base.overrides.len(), 2);
+    assert_eq!(
+        base.override_value(41),
+        Some(&DimensionOverrideValue::Real(3.0))
+    );
+    assert_eq!(
+        base.override_value(271),
+        Some(&DimensionOverrideValue::Int(2))
+    );
+}
+
+#[test]
+fn dimension_dstyle_overrides_roundtrip_dwg() {
+    use acadrust::entities::dimension::DimensionOverrideValue;
+    let mut doc = CadDocument::new();
+    doc.add_entity(EntityType::Dimension(Box::new(Dimension::Linear(
+        dimension_with_overrides(),
+    ))))
+    .unwrap();
+
+    let back = dwg_roundtrip(&doc);
+    let base = first_dimension(&back);
+    assert_eq!(base.overrides.len(), 2);
+    assert_eq!(
+        base.override_value(41),
+        Some(&DimensionOverrideValue::Real(3.0))
+    );
+    assert_eq!(
+        base.override_value(271),
+        Some(&DimensionOverrideValue::Int(2))
+    );
+
+    // And DWG → DXF must carry them as DSTYLE xdata too.
+    let text = String::from_utf8(DxfWriter::new(&back).write_to_vec().unwrap()).unwrap();
+    assert!(
+        text.contains("DSTYLE"),
+        "DXF export of a DWG-read dimension must emit DSTYLE"
+    );
 }

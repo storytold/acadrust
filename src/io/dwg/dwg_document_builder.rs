@@ -694,6 +694,17 @@ struct HandleMaps {
     linetype_order: Vec<String>,
     /// handle → dimension style name
     dim_styles: HashMap<u64, String>,
+    /// The header's current dimstyle: a null dimension style handle (as
+    /// R14 writers emit) means the current style, not a missing one.
+    current_dimstyle_handle: u64,
+    /// Overrides for null-handle dimensions: the header's current variables
+    /// differed from the current style's record (computed before Pass 2).
+    /// DIMSTYLEDATA globals fold in during the post-pass.
+    current_style_overrides: Vec<crate::entities::dimension::DimensionOverride>,
+    /// Handles of dimensions read with a null style handle and no DSTYLE
+    /// list of their own. Collected under a mutex because Pass 2 decodes in
+    /// parallel against a shared `&HandleMaps`.
+    null_dimstyle_dims: std::sync::Mutex<Vec<u64>>,
     /// handle → named view name
     views: HashMap<u64, String>,
 }
@@ -707,6 +718,9 @@ impl HandleMaps {
             linetypes: HashMap::new(),
             linetype_order: Vec::new(),
             dim_styles: HashMap::new(),
+            current_dimstyle_handle: 0,
+            current_style_overrides: Vec::new(),
+            null_dimstyle_dims: std::sync::Mutex::new(Vec::new()),
             views: HashMap::new(),
         }
     }
@@ -734,6 +748,11 @@ impl HandleMaps {
 
     #[allow(dead_code)]
     fn dimstyle_name(&self, handle: u64) -> String {
+        let handle = if handle == 0 {
+            self.current_dimstyle_handle
+        } else {
+            handle
+        };
         self.dim_styles
             .get(&handle)
             .cloned()
@@ -1071,6 +1090,7 @@ impl DwgDocumentBuilder {
         // populate the document tables.  This mirrors what the DXF
         // reader does in its TABLES section reader.
         let mut maps = HandleMaps::new();
+        maps.current_dimstyle_handle = document.header.current_dimstyle_handle.value();
 
         // Parsed table entries collected for post-loop domain-object creation.
         // We collect first and create domain objects after the loop so that
@@ -2308,6 +2328,35 @@ impl DwgDocumentBuilder {
         }
 
         // ── Pass 2: Read entities and non-table objects ────────────────
+        // A dimension with a null style handle (as R14 writers emit) renders
+        // with the header's current variables, which may differ from the
+        // current style's record. The difference is the dimension's override
+        // list; compute it once here and apply it in the post-pass, where the
+        // DIMSTYLEDATA globals are also readable.
+        if let Some(current_style) = document
+            .dim_styles
+            .iter()
+            .find(|d| d.handle.value() == maps.current_dimstyle_handle)
+        {
+            let header_style = crate::tables::DimStyle::from_header_vars(&document.header);
+            // The header reader does not populate some variables before the
+            // version that introduced them, so a difference there would be a
+            // default artifact rather than data: jog angle, fixed extension
+            // length, text fill and linetype handles are R2007+, line weights
+            // R2000+. The R13-era fields 270 (DIMUNIT, carried by 277 in a
+            // DSTYLE list instead) and 287/289 (DIMFIT/DIMATFIT) never appear
+            // in the lists ODA derives from an R14 header either.
+            let version = self.obj_reader.version();
+            let (r2000, r2007) = (version.r2000_plus(), version.r2007_plus());
+            maps.current_style_overrides = header_style
+                .overrides_over(current_style)
+                .into_iter()
+                .filter(|o| {
+                    !(matches!(o.code, 270 | 287 | 289 | 371 | 372) && !r2000)
+                        && !(matches!(o.code, 49 | 50 | 69 | 70 | 345 | 346 | 347) && !r2007)
+                })
+                .collect();
+        }
         let mut pending = PendingPolylines::default();
         // Pending attribute entities keyed by owner (INSERT) handle.
         let mut pending_attributes: HashMap<u64, Vec<AttributeEntity>> = HashMap::new();
@@ -3488,6 +3537,20 @@ impl DwgDocumentBuilder {
                             xd.add_record(record);
                         }
                     }
+                    // A dimension's DSTYLE list is its override model.
+                    let dim_overrides = match entity.as_ref() {
+                        EntityType::Dimension(dim) if dim.base().overrides.is_empty() => {
+                            crate::entities::dimension::overrides_from_extended_data(
+                                &dim.base().common.extended_data,
+                            )
+                        }
+                        _ => None,
+                    };
+                    if let Some(overrides) = dim_overrides {
+                        if let EntityType::Dimension(dim) = std::sync::Arc::make_mut(entity) {
+                            dim.base_mut().overrides = overrides;
+                        }
+                    }
                     // R2007 to R2013 keep MTEXT columns in ACAD extended data.
                     let columns = match entity.as_ref() {
                         EntityType::MText(m) if m.column_data.column_type == 0 => {
@@ -3553,6 +3616,38 @@ impl DwgDocumentBuilder {
                 "[perf] dwg-build eed={:.1}ms",
                 eed_started.elapsed().as_secs_f64() * 1000.0,
             );
+        }
+
+        // ── Post-pass: null-handle dimension overrides ─────────────────
+        // Runs after the EED decode above, so a dimension with its own
+        // DSTYLE list already has overrides and wins over the synthesis.
+        // Fold the DIMSTYLEDATA globals into the header-current difference
+        // computed before Pass 2 and land it on the null-handle dimensions.
+        {
+            let mut synthesized = maps.current_style_overrides.clone();
+            for global in dimstyledata_overrides(document) {
+                match synthesized.iter_mut().find(|o| o.code == global.code) {
+                    Some(existing) => existing.value = global.value,
+                    None => synthesized.push(global),
+                }
+            }
+            if !synthesized.is_empty() {
+                let null_dims = maps
+                    .null_dimstyle_dims
+                    .lock()
+                    .map(|pending| pending.clone())
+                    .unwrap_or_default();
+                for handle_value in null_dims {
+                    if let Some(EntityType::Dimension(dim)) =
+                        document.get_entity_mut(Handle::new(handle_value))
+                    {
+                        let base = dim.base_mut();
+                        if base.overrides.is_empty() {
+                            base.overrides = synthesized.clone();
+                        }
+                    }
+                }
+            }
         }
 
         let repair_started = web_time::Instant::now();
@@ -9093,6 +9188,76 @@ fn matrix_from_dxf_4x3(v: &[f64; 12]) -> crate::types::Matrix4 {
     }
 }
 
+/// The root dictionary's DIMSTYLEDATA XRECORD as overrides: global current
+/// values (DIMTAD, DIMTMOVE, …) that R14-era files keep out of the header.
+/// Returns the first cleanly-parsing DSTYLE list found among the objects.
+fn dimstyledata_overrides(
+    document: &CadDocument,
+) -> Vec<crate::entities::dimension::DimensionOverride> {
+    use crate::entities::dimension::{DimensionOverride, DimensionOverrideValue};
+    use crate::objects::XRecordValue;
+    for object in document.objects.values() {
+        let crate::objects::ObjectType::XRecord(record) = object else {
+            continue;
+        };
+        let mut entries = record.entries.iter();
+        let opens_with_dstyle = matches!(
+            entries.next(),
+            Some(e) if e.code == 1000 && matches!(&e.value, XRecordValue::String(s) if s == "DSTYLE")
+        ) && matches!(
+            entries.next(),
+            Some(e) if e.code == 1002 && matches!(&e.value, XRecordValue::String(s) if s == "{")
+        );
+        if !opens_with_dstyle {
+            continue;
+        }
+        let mut overrides = Vec::new();
+        let mut clean = true;
+        loop {
+            match entries.next() {
+                Some(e) if e.code == 1002 => break,
+                Some(e) => {
+                    let Some(code) = e
+                        .value
+                        .as_i32()
+                        .and_then(|v| i16::try_from(v).ok())
+                    else {
+                        clean = false;
+                        break;
+                    };
+                    let Some(value_entry) = entries.next() else {
+                        clean = false;
+                        break;
+                    };
+                    let value = match &value_entry.value {
+                        XRecordValue::Double(v) => DimensionOverrideValue::Real(*v),
+                        XRecordValue::Int16(v) => DimensionOverrideValue::Int(i64::from(*v)),
+                        XRecordValue::Int32(v) => DimensionOverrideValue::Int(i64::from(*v)),
+                        XRecordValue::Int64(v) => DimensionOverrideValue::Int(*v),
+                        XRecordValue::Byte(v) => DimensionOverrideValue::Int(i64::from(*v)),
+                        XRecordValue::Bool(v) => DimensionOverrideValue::Int(i64::from(*v)),
+                        XRecordValue::String(s) => DimensionOverrideValue::Text(s.clone()),
+                        XRecordValue::Handle(h) => DimensionOverrideValue::Handle(*h),
+                        _ => {
+                            clean = false;
+                            break;
+                        }
+                    };
+                    overrides.push(DimensionOverride { code, value });
+                }
+                None => {
+                    clean = false;
+                    break;
+                }
+            }
+        }
+        if clean {
+            return overrides;
+        }
+    }
+    Vec::new()
+}
+
 fn map_dimension_common(
     base: &mut crate::entities::dimension::DimensionBase,
     common: &entities::DimensionCommonData,
@@ -9131,6 +9296,15 @@ fn map_dimension_common(
     base.insertion_point =
         crate::types::Vector3::new(common.insertion_point.x, common.insertion_point.y, 0.0);
     base.style_name = maps.dimstyle_name(common.dimstyle_handle);
+    // A dimension with a null style handle takes the header's current
+    // variables instead of a style record's. Collect it here; the builder
+    // post-pass lands the synthesised overrides after the EED decode (which
+    // is where a DSTYLE list of its own would surface, and win).
+    if common.dimstyle_handle == 0 {
+        if let Ok(mut pending) = maps.null_dimstyle_dims.lock() {
+            pending.push(base.common.handle.value());
+        }
+    }
     // A dimension without a geometry block (null handle) keeps an empty name:
     // a made-up `*U0` would be written back as a reference to a missing block.
     base.block_name = if common.block_handle == 0 {

@@ -1,6 +1,8 @@
 //! Dimension style table entry
 
 use super::TableEntry;
+use crate::document::HeaderVariables;
+use crate::entities::dimension::{DimensionOverride, DimensionOverrideValue};
 use crate::types::{Color, Handle};
 
 /// A dimension style table entry (analogous to the reference DimensionStyle)
@@ -376,7 +378,544 @@ impl DimStyle {
             ..Self::new(name)
         }
     }
+
+    /// The value of dimension variable `code` in DXF group semantics
+    /// (code 50 in degrees), for `DSTYLE` override lists and diffs.
+    pub(crate) fn override_value(&self, code: i16) -> Option<DimensionOverrideValue> {
+        use DimensionOverrideValue as V;
+        let real = |v: f64| Some(V::Real(v));
+        let int = |v: i64| Some(V::Int(v));
+        let boolean = |v: bool| Some(V::Int(i64::from(v)));
+        Some(match code {
+            3 => V::Text(self.dimpost.clone()),
+            4 => V::Text(self.dimapost.clone()),
+            40 => return real(self.dimscale),
+            41 => return real(self.dimasz),
+            42 => return real(self.dimexo),
+            43 => return real(self.dimdli),
+            44 => return real(self.dimexe),
+            45 => return real(self.dimrnd),
+            46 => return real(self.dimdle),
+            47 => return real(self.dimtp),
+            48 => return real(self.dimtm),
+            49 => return real(self.dimfxl),
+            50 => return real(self.dimjogang.to_degrees()),
+            69 => return int(i64::from(self.dimtfill)),
+            70 => return int(i64::from(self.dimtfillclr)),
+            71 => return boolean(self.dimtol),
+            72 => return boolean(self.dimlim),
+            73 => return boolean(self.dimtih),
+            74 => return boolean(self.dimtoh),
+            75 => return boolean(self.dimse1),
+            76 => return boolean(self.dimse2),
+            77 => return int(i64::from(self.dimtad)),
+            78 => return int(i64::from(self.dimzin)),
+            79 => return int(i64::from(self.dimazin)),
+            90 => return int(i64::from(self.dimarcsym)),
+            140 => return real(self.dimtxt),
+            141 => return real(self.dimcen),
+            142 => return real(self.dimtsz),
+            143 => return real(self.dimaltf),
+            144 => return real(self.dimlfac),
+            145 => return real(self.dimtvp),
+            146 => return real(self.dimtfac),
+            147 => return real(self.dimgap),
+            148 => return real(self.dimaltrnd),
+            170 => return boolean(self.dimalt),
+            171 => return int(i64::from(self.dimaltd)),
+            172 => return boolean(self.dimtofl),
+            173 => return boolean(self.dimsah),
+            174 => return boolean(self.dimtix),
+            175 => return boolean(self.dimsoxd),
+            176 => return int(i64::from(self.dimclrd)),
+            177 => return int(i64::from(self.dimclre)),
+            178 => return int(i64::from(self.dimclrt)),
+            179 => return int(i64::from(self.dimadec)),
+            270 => return int(i64::from(self.dimunit)),
+            271 => return int(i64::from(self.dimdec)),
+            272 => return int(i64::from(self.dimtdec)),
+            273 => return int(i64::from(self.dimaltu)),
+            274 => return int(i64::from(self.dimalttd)),
+            275 => return int(i64::from(self.dimaunit)),
+            276 => return int(i64::from(self.dimfrac)),
+            277 => return int(i64::from(self.dimlunit)),
+            278 => return int(i64::from(self.dimdsep)),
+            279 => return int(i64::from(self.dimtmove)),
+            280 => return int(i64::from(self.dimjust)),
+            281 => return boolean(self.dimsd1),
+            282 => return boolean(self.dimsd2),
+            283 => return int(i64::from(self.dimtolj)),
+            284 => return int(i64::from(self.dimtzin)),
+            285 => return int(i64::from(self.dimaltz)),
+            286 => return int(i64::from(self.dimalttz)),
+            287 => return int(i64::from(self.dimfit)),
+            288 => return boolean(self.dimupt),
+            289 => return int(i64::from(self.dimatfit)),
+            290 => return boolean(self.dimfxlon),
+            294 | 295 => return boolean(self.dimtxtdirection),
+            340 => return Some(V::Handle(self.dimtxsty_handle)),
+            341 => return Some(V::Handle(self.dimldrblk)),
+            342 => return Some(V::Handle(self.dimblk)),
+            343 => return Some(V::Handle(self.dimblk1)),
+            344 => return Some(V::Handle(self.dimblk2)),
+            345 => return Some(V::Handle(self.dimltex_handle)),
+            346 => return Some(V::Handle(self.dimltex1_handle)),
+            347 => return Some(V::Handle(self.dimltex2_handle)),
+            371 => return int(i64::from(self.dimlwd)),
+            372 => return int(i64::from(self.dimlwe)),
+            _ => return None,
+        })
+    }
+
+    /// Apply one `DSTYLE` override (DXF group semantics) to this style.
+    /// Unknown codes and unusable value types are ignored; the override
+    /// itself stays on the dimension either way.
+    pub(crate) fn apply_override(&mut self, code: i16, value: &DimensionOverrideValue) {
+        let as_f64 = |v: &DimensionOverrideValue| match v {
+            DimensionOverrideValue::Real(f) => Some(*f),
+            DimensionOverrideValue::Int(i) => Some(*i as f64),
+            _ => None,
+        };
+        let as_i64 = |v: &DimensionOverrideValue| match v {
+            DimensionOverrideValue::Real(f) => Some(*f as i64),
+            DimensionOverrideValue::Int(i) => Some(*i),
+            _ => None,
+        };
+        let as_bool = |v: &DimensionOverrideValue| as_i64(v).map(|i| i != 0);
+        macro_rules! set_real {
+            ($field:ident) => {
+                if let Some(v) = as_f64(value) {
+                    self.$field = v;
+                }
+            };
+        }
+        match code {
+            3 => {
+                if let DimensionOverrideValue::Text(s) = value {
+                    self.dimpost = s.clone();
+                }
+            }
+            4 => {
+                if let DimensionOverrideValue::Text(s) = value {
+                    self.dimapost = s.clone();
+                }
+            }
+            40 => set_real!(dimscale),
+            41 => set_real!(dimasz),
+            42 => set_real!(dimexo),
+            43 => set_real!(dimdli),
+            44 => set_real!(dimexe),
+            45 => set_real!(dimrnd),
+            46 => set_real!(dimdle),
+            47 => set_real!(dimtp),
+            48 => set_real!(dimtm),
+            49 => set_real!(dimfxl),
+            140 => set_real!(dimtxt),
+            141 => set_real!(dimcen),
+            142 => set_real!(dimtsz),
+            143 => set_real!(dimaltf),
+            144 => set_real!(dimlfac),
+            145 => set_real!(dimtvp),
+            146 => set_real!(dimtfac),
+            147 => set_real!(dimgap),
+            148 => set_real!(dimaltrnd),
+            50 => {
+                if let Some(deg) = as_f64(value) {
+                    self.dimjogang = deg.to_radians();
+                }
+            }
+            69 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimtfill = v as i16;
+                }
+            }
+            70 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimtfillclr = v as i16;
+                    self.dimtfillclr_true_color = None;
+                }
+            }
+            71 => {
+                if let Some(v) = as_bool(value) {
+                    self.dimtol = v;
+                }
+            }
+            72 => {
+                if let Some(v) = as_bool(value) {
+                    self.dimlim = v;
+                }
+            }
+            73 => {
+                if let Some(v) = as_bool(value) {
+                    self.dimtih = v;
+                }
+            }
+            74 => {
+                if let Some(v) = as_bool(value) {
+                    self.dimtoh = v;
+                }
+            }
+            75 => {
+                if let Some(v) = as_bool(value) {
+                    self.dimse1 = v;
+                }
+            }
+            76 => {
+                if let Some(v) = as_bool(value) {
+                    self.dimse2 = v;
+                }
+            }
+            77 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimtad = v as i16;
+                }
+            }
+            78 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimzin = v as i16;
+                }
+            }
+            79 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimazin = v as i16;
+                }
+            }
+            90 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimarcsym = v as i16;
+                }
+            }
+            170 => {
+                if let Some(v) = as_bool(value) {
+                    self.dimalt = v;
+                }
+            }
+            171 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimaltd = v as i16;
+                }
+            }
+            172 => {
+                if let Some(v) = as_bool(value) {
+                    self.dimtofl = v;
+                }
+            }
+            173 => {
+                if let Some(v) = as_bool(value) {
+                    self.dimsah = v;
+                }
+            }
+            174 => {
+                if let Some(v) = as_bool(value) {
+                    self.dimtix = v;
+                }
+            }
+            175 => {
+                if let Some(v) = as_bool(value) {
+                    self.dimsoxd = v;
+                }
+            }
+            176 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimclrd = v as i16;
+                    self.dimclrd_true_color = None;
+                }
+            }
+            177 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimclre = v as i16;
+                    self.dimclre_true_color = None;
+                }
+            }
+            178 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimclrt = v as i16;
+                    self.dimclrt_true_color = None;
+                }
+            }
+            179 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimadec = v as i16;
+                }
+            }
+            270 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimunit = v as i16;
+                }
+            }
+            271 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimdec = v as i16;
+                }
+            }
+            272 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimtdec = v as i16;
+                }
+            }
+            273 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimaltu = v as i16;
+                }
+            }
+            274 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimalttd = v as i16;
+                }
+            }
+            275 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimaunit = v as i16;
+                }
+            }
+            276 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimfrac = v as i16;
+                }
+            }
+            277 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimlunit = v as i16;
+                }
+            }
+            278 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimdsep = v as i16;
+                }
+            }
+            279 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimtmove = v as i16;
+                }
+            }
+            280 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimjust = v as i16;
+                }
+            }
+            281 => {
+                if let Some(v) = as_bool(value) {
+                    self.dimsd1 = v;
+                }
+            }
+            282 => {
+                if let Some(v) = as_bool(value) {
+                    self.dimsd2 = v;
+                }
+            }
+            283 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimtolj = v as i16;
+                }
+            }
+            284 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimtzin = v as i16;
+                }
+            }
+            285 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimaltz = v as i16;
+                }
+            }
+            286 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimalttz = v as i16;
+                }
+            }
+            287 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimfit = v as i16;
+                }
+            }
+            288 => {
+                if let Some(v) = as_bool(value) {
+                    self.dimupt = v;
+                }
+            }
+            289 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimatfit = v as i16;
+                }
+            }
+            290 => {
+                if let Some(v) = as_bool(value) {
+                    self.dimfxlon = v;
+                }
+            }
+            294 | 295 => {
+                if let Some(v) = as_bool(value) {
+                    self.dimtxtdirection = v;
+                }
+            }
+            340 => match value {
+                DimensionOverrideValue::Handle(h) => self.dimtxsty_handle = *h,
+                DimensionOverrideValue::Text(s) => self.dimtxsty = s.clone(),
+                _ => {}
+            },
+            341 => {
+                if let DimensionOverrideValue::Handle(h) = value {
+                    self.dimldrblk = *h;
+                }
+            }
+            342 => match value {
+                DimensionOverrideValue::Handle(h) => self.dimblk = *h,
+                DimensionOverrideValue::Text(s) => self.dimblk_name = s.clone(),
+                _ => {}
+            },
+            343 => match value {
+                DimensionOverrideValue::Handle(h) => self.dimblk1 = *h,
+                DimensionOverrideValue::Text(s) => self.dimblk1_name = s.clone(),
+                _ => {}
+            },
+            344 => match value {
+                DimensionOverrideValue::Handle(h) => self.dimblk2 = *h,
+                DimensionOverrideValue::Text(s) => self.dimblk2_name = s.clone(),
+                _ => {}
+            }
+            345 => {
+                if let DimensionOverrideValue::Handle(h) = value {
+                    self.dimltex_handle = *h;
+                }
+            }
+            346 => {
+                if let DimensionOverrideValue::Handle(h) = value {
+                    self.dimltex1_handle = *h;
+                }
+            }
+            347 => {
+                if let DimensionOverrideValue::Handle(h) = value {
+                    self.dimltex2_handle = *h;
+                }
+            }
+            371 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimlwd = v as i16;
+                }
+            }
+            372 => {
+                if let Some(v) = as_i64(value) {
+                    self.dimlwe = v as i16;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The style formed by a DWG header's current dimension variables: the
+    /// values a dimension with a null style handle renders with.
+    pub(crate) fn from_header_vars(header: &HeaderVariables) -> DimStyle {
+        let mut ds = Self::dxf_defaults(header.current_dimstyle_name.clone());
+        ds.dimpost = header.dim_post.clone();
+        ds.dimapost = header.dim_alt_post.clone();
+        ds.dimscale = header.dim_scale;
+        ds.dimasz = header.dim_arrow_size;
+        ds.dimexo = header.dim_ext_line_offset;
+        ds.dimdli = header.dim_line_increment;
+        ds.dimexe = header.dim_ext_line_extension;
+        ds.dimrnd = header.dim_rounding;
+        ds.dimdle = header.dim_line_extension;
+        ds.dimtp = header.dim_tolerance_plus;
+        ds.dimtm = header.dim_tolerance_minus;
+        ds.dimfxl = header.dim_fixed_ext_line_length;
+        ds.dimjogang = header.dim_jog_angle;
+        ds.dimtfill = header.dim_text_fill;
+        ds.dimtfillclr = header.dim_text_fill_color.index().unwrap_or(0) as i16;
+        ds.dimtfillclr_true_color = header.dim_text_fill_color.to_true_color_value().map(|_| header.dim_text_fill_color);
+        ds.dimtol = header.dim_tolerance;
+        ds.dimlim = header.dim_limits;
+        ds.dimtih = header.dim_text_inside_horizontal;
+        ds.dimtoh = header.dim_text_outside_horizontal;
+        ds.dimse1 = header.dim_suppress_ext1;
+        ds.dimse2 = header.dim_suppress_ext2;
+        ds.dimtad = header.dim_text_above;
+        ds.dimzin = header.dim_zero_suppression;
+        ds.dimarcsym = header.dim_arc_symbol;
+        ds.dimtxt = header.dim_text_height;
+        ds.dimcen = header.dim_center_mark;
+        ds.dimtsz = header.dim_tick_size;
+        ds.dimaltf = header.dim_alt_scale;
+        ds.dimlfac = header.dim_linear_scale;
+        ds.dimtvp = header.dim_text_vertical_pos;
+        ds.dimtfac = header.dim_tolerance_scale;
+        ds.dimgap = header.dim_line_gap;
+        ds.dimaltrnd = header.dim_alt_rounding;
+        ds.dimalt = header.dim_alternate_units;
+        ds.dimaltd = header.dim_alt_decimal_places;
+        ds.dimtofl = header.dim_force_line_inside;
+        ds.dimsah = header.dim_separate_arrows;
+        ds.dimtix = header.dim_force_text_inside;
+        ds.dimsoxd = header.dim_suppress_outside_ext;
+        ds.dimclrd_true_color = header.dim_line_color.to_true_color_value().map(|_| header.dim_line_color);
+        ds.dimclrd = header.dim_line_color.index().unwrap_or(0) as i16;
+        ds.dimclre_true_color = header.dim_ext_line_color.to_true_color_value().map(|_| header.dim_ext_line_color);
+        ds.dimclre = header.dim_ext_line_color.index().unwrap_or(0) as i16;
+        ds.dimclrt_true_color = header.dim_text_color.to_true_color_value().map(|_| header.dim_text_color);
+        ds.dimclrt = header.dim_text_color.index().unwrap_or(0) as i16;
+        ds.dimadec = header.dim_angular_decimal_places;
+        ds.dimunit = header.dim_unit;
+        ds.dimdec = header.dim_decimal_places;
+        ds.dimtdec = header.dim_tolerance_decimal_places;
+        ds.dimaltu = header.dim_alt_units_format;
+        ds.dimalttd = header.dim_alt_tolerance_decimal_places;
+        ds.dimaunit = header.dim_angular_units;
+        ds.dimfrac = header.dim_fraction_format;
+        ds.dimlunit = header.dim_linear_unit_format;
+        ds.dimdsep = header.dim_decimal_separator as i32 as i16;
+        ds.dimtmove = header.dim_text_movement;
+        ds.dimjust = header.dim_horizontal_justification;
+        ds.dimsd1 = header.dim_suppress_line1;
+        ds.dimsd2 = header.dim_suppress_line2;
+        ds.dimtolj = header.dim_tolerance_justification;
+        ds.dimtzin = header.dim_tolerance_zero_suppression;
+        ds.dimaltz = header.dim_alt_tolerance_zero_suppression;
+        ds.dimalttz = header.dim_alt_tolerance_zero_tight;
+        ds.dimfit = header.dim_fit_r13;
+        ds.dimupt = header.dim_user_positioned_text;
+        ds.dimatfit = header.dim_fit;
+        ds.dimfxlon = header.dim_fixed_ext_line_on;
+        ds.dimtxtdirection = header.dim_text_direction;
+        ds.dimtxsty_handle = header.dim_text_style_handle;
+        ds.dimtxsty = header.dim_text_style_name.clone();
+        ds.dimldrblk = header.dim_leader_arrow_block_handle;
+        ds.dimblk = header.dim_arrow_block_handle;
+        ds.dimblk1 = header.dim_arrow_block1_handle;
+        ds.dimblk2 = header.dim_arrow_block2_handle;
+        ds.dimblk_name = header.dim_arrow_block.clone();
+        ds.dimblk1_name = header.dim_arrow_block1.clone();
+        ds.dimblk2_name = header.dim_arrow_block2.clone();
+        ds.dimltex_handle = header.dim_linetype_handle;
+        ds.dimltex1_handle = header.dim_linetype1_handle;
+        ds.dimltex2_handle = header.dim_linetype2_handle;
+        ds.dimlwd = header.dim_line_weight;
+        ds.dimlwe = header.dim_ext_line_weight;
+        ds
+    }
+
+    /// Difference of this style over `base`, as override entries in code
+    /// order: every dimension variable whose value differs.
+    pub(crate) fn overrides_over(&self, base: &DimStyle) -> Vec<DimensionOverride> {
+        OVERRIDE_CODES
+            .iter()
+            .filter_map(|&code| {
+                let value = self.override_value(code)?;
+                if base.override_value(code).as_ref() == Some(&value) {
+                    None
+                } else {
+                    Some(DimensionOverride { code, value })
+                }
+            })
+            .collect()
+    }
 }
+
+/// Dimension-variable codes an override list can carry, in emission order.
+pub(crate) const OVERRIDE_CODES: &[i16] = &[
+    3, 4, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78,
+    90, 140, 141, 142, 143, 144, 145, 146, 147, 148, 170, 171, 172, 173, 174, 175, 176, 177,
+    178, 179, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285,
+    286, 287, 288, 289, 290, 294, 340, 341, 342, 343, 344, 345, 346, 347, 371, 372,
+];
 
 impl TableEntry for DimStyle {
     fn handle(&self) -> Handle {
@@ -397,5 +936,49 @@ impl TableEntry for DimStyle {
 
     fn is_standard(&self) -> bool {
         self.name == "Standard"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entities::dimension::DimensionOverrideValue;
+
+    #[test]
+    fn header_vars_diff_against_style_is_the_override_list() {
+        // The R14 shape: the style record holds defaults, the header holds
+        // the current values a null-handle dimension renders with.
+        let mut header = crate::document::CadDocument::new().header;
+        header.dim_text_height = 2.5;
+        header.dim_arrow_size = 3.0;
+        header.dim_scale = 3.0;
+        header.dim_text_above = 0;
+        let style = DimStyle::dxf_defaults("Standard");
+        let from_header = DimStyle::from_header_vars(&header);
+        let diff = from_header.overrides_over(&style);
+        let get = |code: i16| {
+            diff.iter()
+                .find(|o| o.code == code)
+                .map(|o| &o.value)
+        };
+        assert_eq!(get(140), Some(&DimensionOverrideValue::Real(2.5)));
+        assert_eq!(get(41), Some(&DimensionOverrideValue::Real(3.0)));
+        assert_eq!(get(40), Some(&DimensionOverrideValue::Real(3.0)));
+        assert_eq!(get(77), None);
+    }
+
+    #[test]
+    fn apply_override_roundtrips_through_override_value() {
+        let mut style = DimStyle::dxf_defaults("Standard");
+        style.apply_override(41, &DimensionOverrideValue::Real(3.0));
+        style.apply_override(271, &DimensionOverrideValue::Int(2));
+        style.apply_override(74, &DimensionOverrideValue::Int(0));
+        assert_eq!(style.dimasz, 3.0);
+        assert_eq!(style.dimdec, 2);
+        assert!(!style.dimtoh);
+        assert_eq!(
+            style.override_value(41),
+            Some(DimensionOverrideValue::Real(3.0))
+        );
     }
 }
