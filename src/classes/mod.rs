@@ -794,6 +794,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_profile_keeps_long_transaction() {
+        // LONG_TRANSACTION is a core class present in every DWG's class table since
+        // R14 (its objects use the fixed type code 76, so no record names it as
+        // required); the legacy profile must retain it like the other core classes.
+        let mut coll = DxfClassCollection::new();
+        coll.add_or_update(DxfClass::new("LONG_TRANSACTION", "AcDbLongTransaction"));
+        coll.add_or_update(DxfClass::new("SOMETHINGCUSTOM", "AcDbSomethingCustom"));
+        coll.retain_legacy_dwg_classes();
+        assert!(coll.contains("LONG_TRANSACTION"), "kept: {:?}", coll.iter().map(|c| &c.dxf_name).collect::<Vec<_>>());
+        assert!(!coll.contains("SOMETHINGCUSTOM"));
+    }
+
+    #[test]
     fn test_dxf_class_creation() {
         let class = DxfClass::new("MLEADERSTYLE", "AcDbMLeaderStyle");
         assert_eq!(class.dxf_name, "MLEADERSTYLE");

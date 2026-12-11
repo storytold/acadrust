@@ -202,6 +202,30 @@ mod tests {
     }
 
     #[test]
+    fn schema_versions_filled_from_defaults() {
+        // A class that arrived through DXF carries no DWG schema version (DXF
+        // class records have none); the writer must fill the known default
+        // (27 for the associative classes) or strict readers decode those
+        // objects with the wrong layout and refuse the drawing.
+        let mut cls = make_test_class(500, "ACDBASSOCNETWORK");
+        cls.cpp_class_name = "AcDbAssocNetwork".into();
+        assert_eq!(cls.dwg_version, 0, "as a DXF import leaves it");
+        let written = write_classes(DxfVersion::AC1024, &[cls], 0);
+        let read = crate::io::dwg::dwg_stream_readers::classes_reader::read_classes(
+            &written,
+            DxfVersion::AC1024,
+            0,
+        )
+        .unwrap();
+        let back = read
+            .iter()
+            .find(|c| c.dxf_name.eq_ignore_ascii_case("ACDBASSOCNETWORK"))
+            .expect("class written");
+        assert_eq!(back.dwg_version, 27, "schema version filled from the default");
+        assert!(back.maintenance_version > 0, "maintenance version filled from the default");
+    }
+
+    #[test]
     fn test_write_classes_empty() {
         let data = write_classes(DxfVersion::AC1015, &[], 0);
         assert!(data.len() >= 16 + 4 + 2 + 16);
