@@ -3759,9 +3759,15 @@ impl CadDocument {
             EntityType::MLine(mline) => self.explode_mline_with_context(mline),
             EntityType::MultiLeader(leader) => self.explode_multileader_with_context(leader),
             EntityType::Dimension(dimension) => {
-                let style = self.dim_styles.get(&dimension.base().style_name);
+                // Exploded geometry and text formatting follow the overrides,
+                // not just the named style record.
+                let style = self
+                    .dim_styles
+                    .get(&dimension.base().style_name)
+                    .map(|s| dimension.base().effective_dimstyle(s));
                 crate::entities::modification::explode::explode_dimension_with_style(
-                    dimension, style,
+                    dimension,
+                    style.as_ref(),
                 )
             }
             _ => entity.explode(),

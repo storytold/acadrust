@@ -191,6 +191,15 @@ impl ExtendedData {
         Some(self.records.remove(index))
     }
 
+    /// Remove and return the first record matching `matches`.
+    pub fn take_record(
+        &mut self,
+        matches: impl Fn(&ExtendedDataRecord) -> bool,
+    ) -> Option<ExtendedDataRecord> {
+        let index = self.records.iter().position(matches)?;
+        Some(self.records.remove(index))
+    }
+
     /// Get all records
     pub fn records(&self) -> &[ExtendedDataRecord] {
         &self.records

@@ -2444,7 +2444,40 @@ impl<'a> DwgObjectWriter<'a> {
 
     /// Write the common dimension data shared by all dimension types.
     fn write_common_dimension_data(&mut self, type_code: i16, base: &DimensionBase) {
-        self.entity_preamble(type_code, &base.common);
+        // Overrides ride as the ACAD DSTYLE extended-data list, rebuilt from
+        // the model. When the model list matches the record already in the
+        // xdata (an untouched DWG read), the preamble keeps the verbatim EED
+        // passthrough byte-for-byte instead.
+        let adjusted;
+        let common = if base.overrides.is_empty()
+            || crate::entities::dimension::overrides_from_extended_data(
+                &base.common.extended_data,
+            )
+            .as_ref()
+            == Some(&base.overrides)
+        {
+            &base.common
+        } else {
+            let mut common = base.common.clone();
+            common
+                .extended_data
+                .take_record(crate::entities::dimension::is_dstyle_record);
+            if let Some(acad) = self.document.app_ids.get("ACAD") {
+                let acad_handle = acad.handle.value();
+                common
+                    .extended_data
+                    .raw_dwg_eed
+                    .retain(|(app, _)| *app != acad_handle);
+            }
+            common
+                .extended_data
+                .add_record(crate::entities::dimension::dstyle_record(
+                    &base.overrides,
+                ));
+            adjusted = common;
+            &adjusted
+        };
+        self.entity_preamble(type_code, common);
 
         // R2010+: Version RC 280
         if self.version.r2010_plus() {

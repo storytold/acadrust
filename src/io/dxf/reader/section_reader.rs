@@ -15862,6 +15862,17 @@ impl<'a> SectionReader<'a> {
             if let Some(n) = normal.get_point() {
                 dc.normal = n;
             }
+            // The ACAD DSTYLE list is the override model, not opaque xdata:
+            // lift it into `overrides` and drop the record so writers emit
+            // exactly one list, rebuilt from the model.
+            if let Some(overrides) =
+                crate::entities::dimension::overrides_from_extended_data(&dc.common.extended_data)
+            {
+                dc.common
+                    .extended_data
+                    .take_record(crate::entities::dimension::is_dstyle_record);
+                dc.overrides = overrides;
+            }
         }
 
         // Radius group 10 is the centre, not the chord point.
