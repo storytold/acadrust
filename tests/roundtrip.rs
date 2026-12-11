@@ -3479,3 +3479,40 @@ fn vertex_action_param_survives_dwg_and_dxf_roundtrips() {
         assert_eq!(vertex.single_dependency.class_version, 2);
     }
 }
+
+/// A VIEW or BLOCK_RECORD extension dictionary (its `ACAD_XDICTIONARY`) rides DXF and DWG
+/// alike: the record keeps the handle, and the dictionary object stays attached.
+#[test]
+fn view_and_block_record_xdictionaries_roundtrip() {
+    use acadrust::tables::{BlockRecord, View};
+    let mut doc = CadDocument::with_version(DxfVersion::AC1032);
+
+    let mut view = View::new("ProbeView");
+    view.handle = doc.allocate_handle();
+    let view_dict = doc.ensure_extension_dictionary(view.handle);
+    doc.ensure_xrecord(view.handle, "ACAD_XREC_ROUNDTRIP");
+    view.xdictionary_handle = Some(view_dict);
+    doc.views.add_or_replace(view);
+
+    let mut record = BlockRecord::new("ProbeBlock");
+    record.handle = doc.allocate_handle();
+    let record_dict = doc.ensure_extension_dictionary(record.handle);
+    doc.ensure_xrecord(record.handle, "ACAD_XREC_ROUNDTRIP");
+    record.xdictionary_handle = Some(record_dict);
+    doc.block_records.add(record).expect("add block record");
+
+    for (label, back) in [("DXF", dxf_roundtrip(doc.clone())), ("DWG", dwg_roundtrip(&doc))] {
+        let view = back.views.get("ProbeView").expect("view read back");
+        let dict = view.xdictionary_handle.unwrap_or_else(|| panic!("{label}: view keeps its xdictionary"));
+        assert!(
+            matches!(back.objects.get(&dict), Some(acadrust::objects::ObjectType::Dictionary(_))),
+            "{label}: view xdictionary object read back"
+        );
+        let record = back.block_records.get("ProbeBlock").expect("block record read back");
+        let dict = record.xdictionary_handle.unwrap_or_else(|| panic!("{label}: block record keeps its xdictionary"));
+        assert!(
+            matches!(back.objects.get(&dict), Some(acadrust::objects::ObjectType::Dictionary(_))),
+            "{label}: block record xdictionary object read back"
+        );
+    }
+}
