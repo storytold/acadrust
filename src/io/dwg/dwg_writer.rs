@@ -98,7 +98,6 @@ impl DwgWriter {
         let document: &CadDocument = if document.has_null_table_entries()
             || document.version < DxfVersion::AC1027
             || has_missing_classes(document)
-            || has_recompose_targets(document)
             || (document.version >= DxfVersion::AC1015
                 && document.version < DxfVersion::AC1032
                 && crate::io::dxf::multiline_attributes::has_multiline_attributes(document))
