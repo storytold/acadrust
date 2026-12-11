@@ -1182,6 +1182,8 @@ fn prepare_legacy_classes(document: &mut CadDocument) {
     let field_classes = field_classes
         .iter()
         .map(|name| std::borrow::Cow::Owned(name.to_string()));
+    // By class number, not name: two classes may share a DXF name (different C++
+    // classes), and each proxy names its own by number.
     let mut seen = std::collections::HashSet::new();
     let required: Vec<_> = entity_classes
         .map(std::borrow::Cow::Borrowed)
@@ -1189,23 +1191,26 @@ fn prepare_legacy_classes(document: &mut CadDocument) {
         .chain(field_classes)
         .filter_map(|name| document.classes.get_by_name(&name).cloned())
         .chain(proxies.iter().map(|(_, class)| class.clone()))
-        .filter(|class| seen.insert(class.dxf_name.to_ascii_uppercase()))
+        .filter(|class| seen.insert(class.class_number))
         .collect();
 
     document.classes.retain_legacy_dwg_classes();
     for mut class in required {
-        if !document.classes.contains(&class.dxf_name) {
-            class.class_number = 0;
-            document.classes.add_or_update(class);
+        let present = document
+            .classes
+            .iter()
+            .any(|c| c.dxf_name.eq_ignore_ascii_case(&class.dxf_name) && c.cpp_class_name.eq_ignore_ascii_case(&class.cpp_class_name));
+        if !present {
+            class.class_number = i16::try_from(500 + document.classes.len()).unwrap_or(i16::MAX);
+            document.classes.push_preserving(class);
         }
     }
 
     for (proxy, class) in proxies {
-        let Some(number) = document
-            .classes
-            .get_by_name(&class.dxf_name)
-            .map(|class| i32::from(class.class_number))
-        else {
+        let found = document.classes.iter().find(|c| {
+            c.dxf_name.eq_ignore_ascii_case(&class.dxf_name) && c.cpp_class_name.eq_ignore_ascii_case(&class.cpp_class_name)
+        });
+        let Some(number) = found.map(|class| i32::from(class.class_number)) else {
             continue;
         };
         match proxy {
