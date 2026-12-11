@@ -932,6 +932,12 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         // (issue #51 BricsCAD audit).
         self.write_header_variable("$PSTYLEMODE", |w| w.write_bool(290, hdr.plotstyle_mode))?;
 
+        // === Annotative visibility ===
+        // No standard DXF variable carries it; DWG header flags bit 0x1000 does. Writing it
+        // under its system-variable name (290) keeps the bit alive across a DXF cycle, which
+        // the DWG bridge relies on; other readers ignore the unknown variable.
+        self.write_header_variable("$ANNOALLVISIBLE", |w| w.write_bool(290, hdr.anno_all_visible))?;
+
         // === Time ===
         self.write_header_variable("$TDCREATE", |w| w.write_double(40, hdr.create_date_julian))?;
         // Universal times exist from R2000 on.

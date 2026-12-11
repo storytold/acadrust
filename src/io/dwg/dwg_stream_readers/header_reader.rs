@@ -781,6 +781,7 @@ fn read_header_fields(r: &mut SectionReader, v: DxfVersion, h: &mut HeaderVariab
         h.lineweight_display = (flags & 0x200) == 0;
         h.xedit = (flags & 0x400) == 0;
         h.extended_names = (flags & 0x800) != 0;
+        h.anno_all_visible = (flags & 0x1000) != 0;
         h.plotstyle_mode = (flags & 0x2000) != 0;
         h.ole_startup = (flags & 0x4000) != 0;
 
@@ -940,6 +941,20 @@ mod tests {
         assert_eq!(read.fill_mode, original.fill_mode);
         assert_eq!(read.sort_entities, original.sort_entities);
         assert_eq!(read.insertion_units, original.insertion_units);
+    }
+
+    #[test]
+    fn test_anno_all_visible_bit_roundtrips() {
+        // Bit 0x1000 of the R2000+ header flags word: 0 in the toh_CIV files (TrueView hides
+        // their mismatched-scale annotative leaders), 1 in fsi_FSI-0208, all else equal.
+        let mut original = HeaderVariables::default();
+        original.anno_all_visible = true;
+        let written = header_writer::write_header(DxfVersion::AC1032, &original, 0);
+        let read = read_header(&written, DxfVersion::AC1032, 0).unwrap();
+        assert!(read.anno_all_visible, "bit 0x1000 set survives a DWG header round trip");
+        let written = header_writer::write_header(DxfVersion::AC1032, &HeaderVariables::default(), 0);
+        let read = read_header(&written, DxfVersion::AC1032, 0).unwrap();
+        assert!(!read.anno_all_visible, "bit 0x1000 clear by default");
     }
 
     #[test]
