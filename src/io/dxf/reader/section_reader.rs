@@ -5397,6 +5397,7 @@ impl<'a> SectionReader<'a> {
         let mut owner_seen = false;
         let is_mleader = dxf_name.eq_ignore_ascii_case("ACDB_MLEADEROBJECTCONTEXTDATA_CLASS");
         let mut mleader_context = crate::entities::multileader::MultiLeaderAnnotContext::new();
+        let mut mleader_read = false;
 
         while let Some(pair) = self.reader.read_pair()? {
             if pair.code == 0 {
@@ -5419,8 +5420,17 @@ impl<'a> SectionReader<'a> {
                     owner_handle = parse_dxf_handle(&pair.value_string);
                     owner_seen = true;
                 }
-                300 if is_mleader && pair.value_string.starts_with("CONTEXT_DATA") => {
+                300 if is_mleader && !mleader_read && pair.value_string.starts_with("CONTEXT_DATA") => {
                     self.read_mleader_context(&mut mleader_context)?;
+                    mleader_read = true;
+                }
+                // The flat form (AutoCAD's context-object layout): the body groups follow
+                // the scale handle directly, with no CONTEXT_DATA braces. The braced form
+                // reaches the same reader through its 300 above when no 340 precedes it.
+                340 if is_mleader && !mleader_read => {
+                    fields.push(&section, pair.code, pair.value_string);
+                    self.read_mleader_context(&mut mleader_context)?;
+                    mleader_read = true;
                 }
                 _ => fields.push(&section, pair.code, pair.value_string),
             }
