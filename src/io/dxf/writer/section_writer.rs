@@ -1346,25 +1346,11 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
                 // pointer (340) must follow 75 directly and must be present
                 // for every complex element, otherwise the whole file is
                 // rejected with "Missing group code 340 in complex linetype".
+                // A null style writes 340 = 0 (present but null), as other
+                // writers do for unstyled elements: substituting Standard
+                // would change the element's style on every bridge rendition.
                 // Order per the DXF reference: 49, 74, 75, 340, 46, 50, 44, 45, 9.
-                let style_handle = if c.style_handle.is_null() {
-                    document
-                        .text_styles
-                        .get("Standard")
-                        .map(|s| s.handle)
-                        .filter(|h| !h.is_null())
-                        .or_else(|| {
-                            document
-                                .text_styles
-                                .iter()
-                                .map(|s| s.handle)
-                                .find(|h| !h.is_null())
-                        })
-                        .unwrap_or(Handle::NULL)
-                } else {
-                    c.style_handle
-                };
-                self.writer.write_handle(340, style_handle)?;
+                self.writer.write_handle(340, c.style_handle)?;
                 self.writer.write_double(46, c.scale)?;
                 // `rotation` is stored in radians; DXF code 50 is in degrees.
                 self.writer.write_double(50, super::degrees(c.rotation))?;
@@ -8802,10 +8788,20 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         document: &CadDocument,
     ) -> Result<()> {
         // A row of an R2010+ cell style knows its text style by handle.
-        let text_style = style
+        // Prefer the stored name's spelling when it names the same style
+        // (the DWG record's case, e.g. `STANDARD` vs the seeded `Standard`):
+        // the handle lookup names the seeded entry, whose spelling would
+        // otherwise replace the file's on every rendition.
+        let looked_up = style
             .text_style_handle
-            .and_then(|handle| document.text_styles.iter().find(|s| s.handle == handle))
-            .map_or(style.text_style_name.as_str(), |s| s.name.as_str());
+            .and_then(|handle| document.text_styles.iter().find(|s| s.handle == handle));
+        let text_style = match looked_up {
+            Some(found) if style.text_style_name.eq_ignore_ascii_case(&found.name) => {
+                style.text_style_name.as_str()
+            }
+            Some(found) => found.name.as_str(),
+            None => style.text_style_name.as_str(),
+        };
         if !text_style.is_empty() {
             self.writer.write_string(7, text_style)?;
         }
