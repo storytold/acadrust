@@ -10223,6 +10223,9 @@ impl<'a> SectionReader<'a> {
                             .reactors_by_handle
                             .insert(block_record.handle, reactors);
                     }
+                    if let Some(dict) = block_record.xdictionary_handle {
+                        document.xdic_by_handle.insert(block_record.handle, dict);
+                    }
                     let name = block_record.name.clone();
                     if let Err(_) = document.block_records.add(block_record.clone()) {
                         // Entry already exists (from initialize_defaults),
@@ -10237,6 +10240,7 @@ impl<'a> SectionReader<'a> {
                             existing.insert_handles = block_record.insert_handles.clone();
                             existing.units = block_record.units;
                             existing.flags = block_record.flags;
+                            existing.xdictionary_handle = block_record.xdictionary_handle;
                         }
                     }
                     self.decoded_records = self.decoded_records.saturating_add(1);
@@ -10320,6 +10324,11 @@ impl<'a> SectionReader<'a> {
                 330 if group == "{ACAD_REACTORS" => {
                     if let Ok(h) = u64::from_str_radix(pair.value_string.trim(), 16) {
                         reactors.push(Handle::new(h));
+                    }
+                }
+                360 if group == "{ACAD_XDICTIONARY" => {
+                    if let Ok(h) = u64::from_str_radix(pair.value_string.trim(), 16) {
+                        block_record.xdictionary_handle = Some(Handle::new(h));
                     }
                 }
                 331 if group == "{BLKREFS" => {
@@ -10900,6 +10909,9 @@ impl<'a> SectionReader<'a> {
             } else if pair.code == 0 && pair.value_string == "VIEW" {
                 self.reader.record_xdata(true);
                 if let Some(view) = self.read_view_entry()? {
+                    if let Some(dict) = view.xdictionary_handle {
+                        document.xdic_by_handle.insert(view.handle, dict);
+                    }
                     document.views.add_or_replace(view);
                     self.decoded_records = self.decoded_records.saturating_add(1);
                 }
@@ -10918,6 +10930,7 @@ impl<'a> SectionReader<'a> {
         let mut ucs_origin = PointReader::new();
         let mut ucs_x_axis = PointReader::new();
         let mut ucs_y_axis = PointReader::new();
+        let mut group = String::new();
 
         while let Some(pair) = self.reader.read_pair()? {
             if pair.code == 0 {
@@ -10926,6 +10939,18 @@ impl<'a> SectionReader<'a> {
             }
 
             match pair.code {
+                102 => {
+                    group = if pair.value_string.starts_with('{') {
+                        pair.value_string.clone()
+                    } else {
+                        String::new()
+                    };
+                }
+                360 if group == "{ACAD_XDICTIONARY" => {
+                    if let Ok(h) = u64::from_str_radix(pair.value_string.trim(), 16) {
+                        view.xdictionary_handle = Some(Handle::new(h));
+                    }
+                }
                 5 => {
                     if let Ok(h) = u64::from_str_radix(&pair.value_string, 16) {
                         view.handle = Handle::new(h);

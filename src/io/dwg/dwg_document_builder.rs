@@ -1689,7 +1689,10 @@ impl DwgDocumentBuilder {
                     && marker.is_char_boundary(name.len())
                     && marker[..name.len()].eq_ignore_ascii_case(name)
                     && marker[name.len()..].bytes().all(|b| b.is_ascii_digit());
-                if extends {
+                // Same name, different case: the marker's spelling is the file's own
+                // (the active paper-space header is stored bare title-case while its
+                // marker keeps `*PAPER_SPACE`); adopt it so a save keeps the case.
+                if extends || marker.eq_ignore_ascii_case(name) {
                     if let ParsedEntry::Block(_, ref mut data) = parsed_entries[*idx] {
                         data.name = marker.clone();
                     }
@@ -1898,6 +1901,7 @@ impl DwgDocumentBuilder {
                         .map(|&h| Handle::from(h))
                         .collect();
                     br.base_point = data.base_point;
+                    br.xdictionary_handle = document.xdic_by_handle.get(&br.handle).copied();
                     if let Some(layout_h) = data.layout_handle {
                         br.layout = Handle::from(layout_h);
                     }
@@ -2151,6 +2155,7 @@ impl DwgDocumentBuilder {
                     view.sun_handle = Handle::from(data.sun_handle);
                     view.named_ucs_handle = Handle::from(data.named_ucs_handle);
                     view.base_ucs_handle = Handle::from(data.base_ucs_handle);
+                    view.xdictionary_handle = document.xdic_by_handle.get(&view.handle).copied();
                     let _ = document.views.remove(&data.name);
                     let _ = document.views.add(view);
                 }
