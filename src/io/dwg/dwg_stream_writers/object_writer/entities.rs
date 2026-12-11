@@ -16,6 +16,78 @@ use crate::types::{Color, Handle, LineWeight, Vector2, Vector3};
 use super::common;
 use super::DwgObjectWriter;
 
+/// DWG spline storage scenario for a spline about to be written.
+///
+/// Honours the source DWG scenario when known (a scenario-2 record's fit
+/// points are its stored form; a scenario-1 record's control points are).
+/// Without provenance (DXF or synthetic splines): control points alone
+/// store as scenario 1, fit points alone as scenario 2. When both are
+/// present, fit storage is lossless exactly when the control points and
+/// knots are the fit points' own interpolation (the usual fit-spline
+/// shape, and the form AutoCAD writes in DWG); otherwise the control
+/// points are the authoritative geometry and store as scenario 1, since
+/// readers would re-derive different ones from the fit points. R2013+
+/// custom knots always scenario 1.
+///
+/// The bool reports that fit storage matches only with zero end tangents:
+/// the bridge writer synthesizes seam tangents for closed splines, and
+/// interpolating with them re-derives different control points — but with
+/// zero tangents the stored control points are reproduced exactly, so the
+/// record stores fit points with zero tangents instead of the synthesized
+/// ones (corpus cn_tower closed splines).
+pub(crate) fn spline_storage_scenario(e: &Spline, r2013_plus: bool) -> (i32, bool) {
+    fn near(a: f64, b: f64) -> bool {
+        (a - b).abs() <= 1e-9 * (1.0 + a.abs().max(b.abs()))
+    }
+    fn matches(e: &Spline, zero_tangents: bool) -> bool {
+        let mut probe = e.clone();
+        probe.control_points = Vec::new();
+        if zero_tangents {
+            probe.begin_tangent = Vector3::ZERO;
+            probe.end_tangent = Vector3::ZERO;
+        }
+        match probe.interpolate_fit_cubic() {
+            Some(d) => {
+                d.points.len() == e.control_points.len()
+                    && d.knots.len() == e.knots.len()
+                    && d.points
+                        .iter()
+                        .zip(&e.control_points)
+                        .all(|(p, q)| near(p.x, q.x) && near(p.y, q.y) && near(p.z, q.z))
+                    && d.knots.iter().zip(&e.knots).all(|(p, q)| near(*p, *q))
+            }
+            None => false,
+        }
+    }
+    if r2013_plus && e.knot_parameterization == 15 {
+        return (1, false);
+    }
+    if e.dwg_scenario == Some(2) && !e.fit_points.is_empty() {
+        return (2, false);
+    }
+    if e.dwg_scenario == Some(1) && !e.control_points.is_empty() {
+        return (1, false);
+    }
+    if e.control_points.is_empty() {
+        return if e.fit_points.is_empty() { (1, false) } else { (2, false) };
+    }
+    // Rational/weighted splines cannot be re-derived from fit points by the
+    // (non-rational) interpolation, so their control points are authoritative.
+    // A periodic flag alone does not force control storage: smooth closed
+    // fit splines carry it in DXF, and their clamped control points are
+    // exactly the fit interpolation — the match check below decides.
+    if e.fit_points.is_empty() || e.flags.rational || !e.weights.is_empty() {
+        return (1, false);
+    }
+    if matches(e, false) {
+        return (2, false);
+    }
+    if matches(e, true) {
+        return (2, true);
+    }
+    (1, false)
+}
+
 /// Largest block AutoCAD writes in a version 1 (SAT) ACIS body.
 const SAT_BLOCK_SIZE: usize = 4096;
 
@@ -1637,14 +1709,7 @@ impl<'a> DwgObjectWriter<'a> {
     /// embeds a spline as its curve geometry.
     fn write_spline_data(&mut self, e: &Spline) {
         let r2013_plus = self.version.r2013_plus(self.dxf_version);
-        // R2013+ derives the storage scenario from flags1 and knot
-        // parameterization. Custom knots always use control points.
-        let scenario: i32 =
-            if !e.fit_points.is_empty() && (!r2013_plus || e.knot_parameterization != 15) {
-                2
-            } else {
-                1
-            };
+        let (scenario, zero_tangents) = spline_storage_scenario(e, r2013_plus);
 
         if r2013_plus {
             // R2013+: scenario BL, flags1 BL, knot parametrization BL
@@ -1733,10 +1798,11 @@ impl<'a> DwgObjectWriter<'a> {
                 // Scenario 2: fit-point spline
                 // Fit Tol BD 44
                 self.writer.write_bit_double(e.fit_tolerance);
-                // Beg tan vec 3BD 12
-                self.writer.write_3bit_double(e.begin_tangent);
+                // Beg tan vec 3BD 12 (zeroed when fit storage matched only
+                // with zero tangents — see spline_storage_scenario)
+                self.writer.write_3bit_double(if zero_tangents { Vector3::ZERO } else { e.begin_tangent });
                 // End tan vec 3BD 13
-                self.writer.write_3bit_double(e.end_tangent);
+                self.writer.write_3bit_double(if zero_tangents { Vector3::ZERO } else { e.end_tangent });
                 // A closed list ends with its first point again, as AutoCAD
                 // writes it: the fit-data body has no closed bit before R2013,
                 // and flags1 no longer carries closure from R2013 on.

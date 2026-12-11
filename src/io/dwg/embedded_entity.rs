@@ -492,12 +492,8 @@ fn write_spline(
     dxf_version: DxfVersion,
 ) {
     let r2013_plus = version.r2013_plus(dxf_version);
-    let scenario =
-        if !entity.fit_points.is_empty() && (!r2013_plus || entity.knot_parameterization != 15) {
-            2
-        } else {
-            1
-        };
+    let (scenario, zero_tangents) =
+        crate::io::dwg::dwg_stream_writers::object_writer::entities::spline_storage_scenario(entity, r2013_plus);
     if r2013_plus {
         let mut flags = entity.dwg_flags1;
         if entity.cv_frame_visible {
@@ -551,8 +547,8 @@ fn write_spline(
         }
     } else {
         writer.write_bit_double(entity.fit_tolerance);
-        writer.write_3bit_double(entity.begin_tangent);
-        writer.write_3bit_double(entity.end_tangent);
+        writer.write_3bit_double(if zero_tangents { Vector3::ZERO } else { entity.begin_tangent });
+        writer.write_3bit_double(if zero_tangents { Vector3::ZERO } else { entity.end_tangent });
         writer.write_bit_long(entity.fit_points.len() as i32);
         for point in &entity.fit_points {
             writer.write_3bit_double(*point);
