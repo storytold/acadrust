@@ -3479,3 +3479,39 @@ fn vertex_action_param_survives_dwg_and_dxf_roundtrips() {
         assert_eq!(vertex.single_dependency.class_version, 2);
     }
 }
+
+// ── Dimension overrides from DWG header current variables ───────────────────
+
+/// An R14-era dimension carries a null style handle (its style name resolves
+/// to no table record here) and takes the header's current dimension
+/// variables instead of the current style's. The difference is its override
+/// list, which a DXF rendition must carry as `ACAD DSTYLE` xdata — as ODA
+/// writes it for such files.
+#[test]
+fn dimension_overrides_from_dwg_header_current_vars_survive_to_dxf() {
+    let mut doc = CadDocument::new();
+    doc.header.dim_text_height = 2.5;
+    doc.header.dim_scale = 3.0;
+    doc.header.dim_arrow_size = 3.0;
+    if let Some(standard) = doc.dim_styles.get("Standard") {
+        doc.header.current_dimstyle_handle = standard.handle;
+    }
+    let mut dim = DimensionLinear::new(Vector3::new(0.0, 0.0, 0.0), Vector3::new(10.0, 0.0, 0.0));
+    dim.base.style_name = "MissingStyle".to_string();
+    doc.add_entity(EntityType::Dimension(Box::new(Dimension::Linear(dim))))
+        .unwrap();
+
+    let dwg = DwgWriter::write_to_vec(&doc).unwrap();
+    let back = DwgReader::from_stream(Cursor::new(dwg)).read().unwrap();
+    let text = String::from_utf8(DxfWriter::new(&back).write_to_vec().unwrap()).unwrap();
+    assert!(
+        text.contains("DSTYLE"),
+        "DXF rendition must carry the header-current overrides as a DSTYLE list"
+    );
+    // The override values themselves (DIMTXT 140 -> 2.5), as DXF code/value pairs.
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let has_pair = lines
+        .windows(2)
+        .any(|w| w[0] == "140" && w[1] == "2.5");
+    assert!(has_pair, "DIMTXT override 140 -> 2.5 missing from DSTYLE list");
+}
