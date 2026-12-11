@@ -163,6 +163,17 @@ pub(crate) fn prepare_table_recompose_data(document: &mut std::borrow::Cow<'_, C
     }
     let document = document.to_mut();
     if targets.is_empty() {
+        // No style or table needs recomposing, but an existing record whose
+        // entries still resolve is AutoCAD's own and is kept as written;
+        // only a record naming objects that are gone is dropped.
+        let still_resolves = existing.is_some_and(|record| {
+            matches!(document.objects.get(&record), Some(ObjectType::XRecord(rec))
+                if rec.entries.iter().all(|entry| entry.code != 330
+                    || entry.value.as_handle().is_none_or(|h| document.objects.contains_key(&h))))
+        });
+        if still_resolves {
+            return;
+        }
         if let Some(dictionary) = document.named_objects_dictionary_mut() {
             dictionary.remove(RECOMPOSE_KEY);
         }
