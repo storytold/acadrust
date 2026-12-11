@@ -4534,7 +4534,11 @@ impl<'a> DwgObjectWriter<'a> {
     ) {
         let leader_root_count = ctx.leader_roots.len();
 
-        if write_leader_roots_count || !ctx.standalone_uses_root_flags {
+        // A standalone context with no leader roots takes the root-flags form below
+        // even when the model does not mark it (`standalone_uses_root_flags`): in the
+        // DWG stream a zero count is that form's marker, and readers (ours and
+        // LibreDWG's) misread a bare zero count by the flag bits that follow.
+        if write_leader_roots_count || (!ctx.standalone_uses_root_flags && leader_root_count != 0) {
             // BL - Number of leader roots
             self.writer.write_bit_long(leader_root_count as i32);
         } else {
