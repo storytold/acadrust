@@ -1552,14 +1552,19 @@ impl<'a> DwgObjectWriter<'a> {
             Some(obj) if self.document.is_orphan_dimension_association(obj) => false,
             Some(obj) => match obj {
                 ObjectType::VisualStyle(_) => {
-                    (self.version.r2007_plus()
-                        || self.document.dwg_source_version == Some(self.dxf_version))
-                        && self.document.classes.get_by_name("VISUALSTYLE").is_some()
+                    // The writer emits the legacy pre-R2010 layout (with its ACAD marker)
+                    // below R2007, so the styles are writable there too; gating them off
+                    // dropped their dictionary entries while writing the styles.
+                    self.document.classes.get_by_name("VISUALSTYLE").is_some()
                 }
                 ObjectType::Material(_) => {
-                    (self.version.r2007_plus()
-                        || self.document.dwg_source_version == Some(self.dxf_version))
-                        && self.document.classes.get_by_name("MATERIAL").is_some()
+                    // The writer emits the legacy pre-R2007 layout (extra
+                    // fields only from R2007), and pre-2007 DWGs carry
+                    // MATERIAL objects in ACAD_MATERIAL (toh_CIV-05095), so
+                    // class presence alone gates writability — requiring a
+                    // same-version DWG source dropped every entry for
+                    // DXF-bridge documents while writing the materials.
+                    self.document.classes.get_by_name("MATERIAL").is_some()
                 }
                 ObjectType::TableStyle(_) => {
                     self.document.classes.get_by_name("TABLESTYLE").is_some()
@@ -1632,10 +1637,9 @@ impl<'a> DwgObjectWriter<'a> {
         // Number of entries (BL)
         self.writer.write_bit_long(entries.len() as i32);
 
-        // R14 only: the byte the reader takes as the hard-owner flag
-        // (`read_dictionary`); write back the same value.
+        // R14 Only: Unknown byte (always 0)
         if self.dxf_version == DxfVersion::AC1014 {
-            self.writer.write_byte(if dict.hard_owner { 1 } else { 0 });
+            self.writer.write_byte(0);
         }
 
         // R2000+: Cloning flag (BS 281) + Hard-owner flag (RC)

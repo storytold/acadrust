@@ -12427,8 +12427,14 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         // Size
         self.writer.write_double(40, shape.size)?;
 
-        // Shape name
-        self.writer.write_string(2, &shape.shape_name)?;
+        // Shape name (group 2): the name, or the shape index as decimal when the entity
+        // carries only the index DWG stores.
+        let shape_name = if shape.shape_name.is_empty() && shape.shape_number != 0 {
+            shape.shape_number.to_string()
+        } else {
+            shape.shape_name.clone()
+        };
+        self.writer.write_string(2, &shape_name)?;
 
         // Rotation
         if shape.rotation.abs() > 1e-10 {
