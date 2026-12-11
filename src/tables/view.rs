@@ -87,6 +87,9 @@ pub struct View {
     pub named_ucs_handle: Handle,
     #[cfg_attr(feature = "serde", serde(default))]
     pub base_ucs_handle: Handle,
+    /// Extension dictionary (the view's ACAD_XDICTIONARY), when the file carries one.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub xdictionary_handle: Option<Handle>,
 }
 
 impl View {
@@ -132,6 +135,7 @@ impl View {
             sun_handle: Handle::NULL,
             named_ucs_handle: Handle::NULL,
             base_ucs_handle: Handle::NULL,
+            xdictionary_handle: None,
         }
     }
 }

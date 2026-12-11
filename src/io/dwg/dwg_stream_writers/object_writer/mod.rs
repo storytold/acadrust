@@ -66,7 +66,13 @@ fn dwg_block_name<'a>(
 ) -> &'a str {
     if record.is_paper_space() {
         if record.handle == active {
-            return "*Paper_Space";
+            // The bare name, in the record's own case: AutoCAD files spell the active
+            // header `*PAPER_SPACE`, and that spelling is the file's to keep.
+            return if record.name.eq_ignore_ascii_case("*Paper_Space") {
+                &record.name
+            } else {
+                "*Paper_Space"
+            };
         }
         if record.name.eq_ignore_ascii_case("*Paper_Space") {
             if let Some(active_record) = document.block_records.iter().find(|r| r.handle == active)
@@ -1255,7 +1261,7 @@ impl<'a> DwgObjectWriter<'a> {
             view.handle,
             self.document.views.handle(),
             &[],
-            &None,
+            &view.xdictionary_handle,
         );
 
         self.writer.write_variable_text(&view.name);
@@ -2259,14 +2265,20 @@ impl<'a> DwgObjectWriter<'a> {
             record.handle,
             self.document.block_records.handle(),
             &[],
-            &None,
+            &record.xdictionary_handle,
             extra,
         );
 
-        // Paper-space headers store the bare name; BLOCK markers keep the
-        // layout suffix so readers can recover distinct block-record names.
+        // Paper-space headers store the bare name in the record's own case (`*PAPER_SPACE`
+        // in AutoCAD files); BLOCK markers keep the full layout suffix so readers can
+        // recover distinct block-record names.
         let dwg_name = if record.is_paper_space() {
-            "*Paper_Space"
+            match record.name.get(.."*Paper_Space".len()) {
+                Some(prefix) if prefix.eq_ignore_ascii_case("*Paper_Space") => {
+                    &record.name[.."*Paper_Space".len()]
+                }
+                _ => "*Paper_Space",
+            }
         } else {
             dwg_block_name(self.document, record, self.paper_space_block_handle)
         };

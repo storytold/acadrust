@@ -77,6 +77,9 @@ pub struct BlockRecord {
     pub insert_handles: Vec<Handle>,
     /// Block insertion base point (read from BLOCK entity in DWG)
     pub base_point: Vector3,
+    /// Extension dictionary (the block record's ACAD_XDICTIONARY), when the file carries one.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub xdictionary_handle: Option<Handle>,
 }
 
 impl BlockRecord {
@@ -99,6 +102,7 @@ impl BlockRecord {
             preview_data: Vec::new(),
             insert_handles: Vec::new(),
             base_point: Vector3::ZERO,
+            xdictionary_handle: None,
         }
     }
 
@@ -121,6 +125,7 @@ impl BlockRecord {
             preview_data: Vec::new(),
             insert_handles: Vec::new(),
             base_point: Vector3::ZERO,
+            xdictionary_handle: None,
         }
     }
 
@@ -143,6 +148,7 @@ impl BlockRecord {
             preview_data: Vec::new(),
             insert_handles: Vec::new(),
             base_point: Vector3::ZERO,
+            xdictionary_handle: None,
         }
     }
 
