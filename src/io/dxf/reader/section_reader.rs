@@ -2751,6 +2751,11 @@ impl<'a> SectionReader<'a> {
                         hdr.ole_startup = p.as_bool() == Some(true);
                     }
                 }
+                "$ANNOALLVISIBLE" => {
+                    if let Some(p) = self.reader.read_pair()? {
+                        hdr.anno_all_visible = p.as_bool() == Some(true);
+                    }
+                }
 
                 // ── Dimension Variables ──
                 "$DIMSCALE" => {
