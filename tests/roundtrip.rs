@@ -1980,9 +1980,278 @@ fn dwg_roundtrip_header_variables() {
     );
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  BINARY DXF ROUNDTRIP
-// ═══════════════════════════════════════════════════════════════════════════
+/// `$ANNOALLVISIBLE` has no standard DXF variable, but the DWG header flags word carries it
+/// (bit 0x1000): the DXF writer/reader pair carries it under that name so a DWG->DXF->DWG
+/// cycle through other programs' DXF keeps the bit (the bridge CADCraft uses does).
+/// The active paper-space record's name keeps the file's case (`*PAPER_SPACE`): the bare
+/// name is stored, but spelled as the record spells it.
+#[test]
+fn active_paper_space_name_case_survives_dwg() {
+    let mut doc = CadDocument::with_version(DxfVersion::AC1032);
+    doc.block_records.rename("*Paper_Space", "*PAPER_SPACE").unwrap();
+    let back = dwg_roundtrip(&doc);
+    assert!(
+        back.block_records.get("*PAPER_SPACE").is_some(),
+        "active record read back as *PAPER_SPACE: {:?}",
+        back.block_records.iter().map(|b| &b.name).collect::<Vec<_>>()
+    );
+    assert_eq!(back.header.paper_space_block_handle, doc.header.paper_space_block_handle);
+}
+
+/// A visual style dictionary's entries survive a pre-R2010 DWG save: the writer has the
+/// legacy layout for the styles themselves, so referencing them from the dictionary must
+/// not be gated off (entries used to be dropped while the styles were written).
+/// A spline with both control and fit points keeps its exact control points through a
+/// pre-R2013 DWG save: fit-point storage would re-derive them by interpolation on read
+/// and drift (corpus toh_CIV-05047 splines), control-point storage carries them verbatim.
+#[test]
+fn spline_control_points_survive_pre2013_dwg() {
+    use acadrust::entities::Spline;
+    let mut doc = CadDocument::with_version(DxfVersion::AC1018);
+    let mut spline = Spline::from_control_points(
+        3,
+        vec![
+            Vector3::new(0.0, 0.0, 0.0),
+            Vector3::new(5.0, 10.0, 0.0),
+            Vector3::new(10.0, 0.0, 0.0),
+            Vector3::new(15.0, 10.0, 0.0),
+        ],
+    );
+    spline.fit_points = vec![
+        Vector3::new(0.0, 0.0, 0.0),
+        Vector3::new(5.0, 5.0, 0.0),
+        Vector3::new(10.0, 5.0, 0.0),
+        Vector3::new(15.0, 10.0, 0.0),
+    ];
+    let want = spline.control_points.clone();
+    let handle = doc.add_entity(EntityType::Spline(spline)).unwrap();
+    let back = dwg_roundtrip(&doc);
+    match back.get_entity(handle) {
+        Some(EntityType::Spline(s)) => {
+            assert_eq!(s.control_points.len(), want.len(), "control count");
+            for (got, want) in s.control_points.iter().zip(&want) {
+                assert!(
+                    (got.x - want.x).abs() < 1e-9 && (got.y - want.y).abs() < 1e-9,
+                    "control point drifted: {got:?} vs {want:?}"
+                );
+            }
+        }
+        other => panic!("spline read back: {other:?}"),
+    }
+}
+
+#[test]
+fn visualstyle_dictionary_entries_survive_a_pre2010_dwg() {
+    use acadrust::objects::{Dictionary, ObjectType, VisualStyle};
+    let mut doc = CadDocument::with_version(DxfVersion::AC1018);
+    let mut style = VisualStyle::new();
+    style.handle = doc.allocate_handle();
+    style.owner = doc.header.acad_visualstyle_dict_handle;
+    style.description = "2dWireframe".to_string();
+    let style_handle = style.handle;
+    doc.objects.insert(style_handle, ObjectType::VisualStyle(style));
+    let dict_handle = doc.header.acad_visualstyle_dict_handle;
+    if let Some(ObjectType::Dictionary(dict)) = doc.objects.get_mut(&dict_handle) {
+        dict.add_entry("2dWireframe", style_handle);
+    } else {
+        let mut dict = Dictionary::new();
+        dict.handle = dict_handle;
+        dict.owner = doc.header.named_objects_dict_handle;
+        dict.add_entry("2dWireframe", style_handle);
+        doc.objects.insert(dict_handle, ObjectType::Dictionary(dict));
+    }
+    let back = dwg_roundtrip(&doc);
+    match back.objects.get(&dict_handle) {
+        Some(ObjectType::Dictionary(dict)) => {
+            assert!(
+                dict.entries.iter().any(|(name, h)| name == "2dWireframe" && *h == style_handle),
+                "entries: {:?}",
+                dict.entries
+            );
+        }
+        other => panic!("visual style dictionary read back: {other:?}"),
+    }
+}
+
+/// Material dictionary entries survive a pre-2007 DWG save when the document
+/// did not come from a same-version DWG (the DXF-bridge case): the material
+/// writer emits the legacy layout there, so gating entries off left the
+/// ACAD_MATERIAL dictionary empty while the materials were still written
+/// (corpus toh_CIV-05095: ByBlock/ByLayer/Global entries lost).
+#[test]
+fn material_dictionary_entries_survive_a_pre2007_dwg() {
+    use acadrust::objects::{Dictionary, Material, ObjectType};
+    let mut doc = CadDocument::with_version(DxfVersion::AC1018);
+    let mut material = Material::new();
+    material.handle = doc.allocate_handle();
+    material.owner = doc.header.acad_material_dict_handle;
+    material.name = "ByBlock".to_string();
+    let material_handle = material.handle;
+    doc.objects.insert(material_handle, ObjectType::Material(material));
+    let dict_handle = doc.header.acad_material_dict_handle;
+    if let Some(ObjectType::Dictionary(dict)) = doc.objects.get_mut(&dict_handle) {
+        dict.add_entry("ByBlock", material_handle);
+    } else {
+        let mut dict = Dictionary::new();
+        dict.handle = dict_handle;
+        dict.owner = doc.header.named_objects_dict_handle;
+        dict.add_entry("ByBlock", material_handle);
+        doc.objects.insert(dict_handle, ObjectType::Dictionary(dict));
+    }
+    let back = dwg_roundtrip(&doc);
+    match back.objects.get(&dict_handle) {
+        Some(ObjectType::Dictionary(dict)) => {
+            assert!(
+                dict.entries.iter().any(|(name, h)| name == "ByBlock" && *h == material_handle),
+                "entries: {:?}",
+                dict.entries
+            );
+        }
+        other => panic!("material dictionary read back: {other:?}"),
+    }
+}
+
+/// A smooth closed fit spline whose DXF periodic flag is set (as the bridge
+/// writer sets it) still stores its fit points in DWG: the flag alone does
+/// not make the clamped control points authoritative — they are exactly the
+/// fit interpolation, so fit storage is lossless (corpus bgis splines).
+#[test]
+fn periodic_flag_closed_fit_spline_keeps_fit_points_through_dwg() {
+    use acadrust::entities::Spline;
+    let mut doc = CadDocument::with_version(DxfVersion::AC1032);
+    let mut spline = Spline::new();
+    spline.degree = 3;
+    spline.flags.closed = true;
+    // A closed loop's fit list repeats its first point, as AutoCAD writes it.
+    let loop_pts: Vec<Vector3> = [
+        (0.0, 0.0), (10.0, 2.0), (20.0, 0.0), (20.0, 10.0), (10.0, 20.0), (0.0, 20.0), (0.0, 10.0),
+    ]
+    .iter()
+    .map(|(x, y)| Vector3::new(*x, *y, 0.0))
+    .collect();
+    spline.fit_points = loop_pts.iter().chain(loop_pts.first()).copied().collect();
+    let handle = doc.add_entity(EntityType::Spline(spline)).unwrap();
+    // Through DXF the writer interpolates control points; the bridge writer
+    // also sets the periodic flag on such a closed spline. Mirror that here.
+    let mut doc = dxf_roundtrip(doc);
+    match doc.get_entity_mut(handle) {
+        Some(EntityType::Spline(s)) => {
+            assert!(!s.control_points.is_empty() && !s.fit_points.is_empty(), "bridge shape: control+fit");
+            s.flags.periodic = true;
+            // The bridge writer synthesizes seam tangents for closed splines
+            // (AutoCAD rebuilds closed fit splines from them): with those set,
+            // re-derivation differs, but zero tangents reproduce the control
+            // points exactly, so fit storage with zero tangents must win.
+            s.begin_tangent = Vector3::new(1.0, 0.0, 0.0);
+            s.end_tangent = Vector3::new(0.0, 1.0, 0.0);
+        }
+        other => panic!("spline read back: {other:?}"),
+    }
+    let fit_len = match doc.get_entity(handle) {
+        Some(EntityType::Spline(s)) => s.fit_points.len(),
+        other => panic!("spline: {other:?}"),
+    };
+    let back = dwg_roundtrip(&doc);
+    match back.get_entity(handle) {
+        Some(EntityType::Spline(s)) => {
+            assert_eq!(s.fit_points.len(), fit_len, "fit points survive DWG storage");
+        }
+        other => panic!("spline read back: {other:?}"),
+    }
+}
+
+/// A pre-2007 DWG dimstyle body has no DIMFXL field: reading it must yield
+/// the model default (1.0, the value the DXF writer treats as absent), not
+/// 0.0 — otherwise the bridge rendition writes group 49 = 0.0 and every
+/// downstream reader sees a changed style (corpus coca_cola STANDARD).
+/// A complex linetype element with no style (null handle) stays unstyled
+/// through DXF and DWG: the DXF writer used to substitute the Standard
+/// style for a null handle, changing the element on every bridge rendition
+/// (corpus aruba linetype pattern styles null -> "Standard").
+#[test]
+fn unstyled_complex_linetype_element_stays_unstyled() {
+    use acadrust::tables::linetype::LineTypeComplexContent;
+    use acadrust::tables::{LineType, LineTypeComplexData, LineTypeElement};
+    use acadrust::types::Handle;
+    let mut doc = CadDocument::with_version(DxfVersion::AC1032);
+    let mut lt = LineType::new("UNSTYLED");
+    lt.handle = doc.allocate_handle();
+    let mut dash = LineTypeElement::dash(0.0);
+    dash.complex = Some(LineTypeComplexData {
+        content: LineTypeComplexContent::Shape { shape_number: 7 },
+        style_handle: Handle::NULL,
+        ..LineTypeComplexData::default()
+    });
+    lt.elements.push(dash);
+    lt.elements.push(LineTypeElement::space(1.0));
+    lt.pattern_length = 1.0;
+    doc.line_types.add(lt).unwrap();
+    for (label, back) in [("dxf", dxf_roundtrip(doc.clone())), ("dwg", dwg_roundtrip(&doc))] {
+        let lt = back.line_types.get("UNSTYLED").expect("linetype survives");
+        let complex = lt.elements.first().and_then(|e| e.complex.as_ref()).expect("complex element");
+        assert!(complex.style_handle.is_null(), "{label}: null style preserved, got {:?}", complex.style_handle);
+    }
+}
+
+/// A table cell style whose stored text-style name differs only in case from
+/// the style record's name (the DWG record's `STANDARD` vs the seeded
+/// `Standard`) keeps the stored spelling in DXF: the handle lookup alone
+/// would rewrite it to the seeded entry's spelling on every rendition.
+#[test]
+fn table_cell_style_keeps_stored_text_style_spelling() {
+    use acadrust::objects::{ObjectType, TableStyle};
+    let mut doc = CadDocument::with_version(DxfVersion::AC1032);
+    let seeded = doc.text_styles.get_mut("Standard").expect("seeded Standard");
+    seeded.name = "STANDARD".to_string();
+    let style_handle = seeded.handle;
+    let mut tbs = TableStyle::new("ISO");
+    tbs.handle = doc.allocate_handle();
+    tbs.data_row_style.text_style_name = "Standard".to_string();
+    tbs.data_row_style.text_style_handle = Some(style_handle);
+    doc.objects.insert(tbs.handle, ObjectType::TableStyle(tbs));
+    let bytes = DxfWriter::new(&doc).write_to_vec().unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let pairs: Vec<(&str, &str)> = lines.chunks(2).filter_map(|c| c.first().map(|a| (*a, c.get(1).copied().unwrap_or("")))).collect();
+    let seven = |want: &str| pairs.iter().filter(|(c, v)| c.trim() == "7" && *v == want).count();
+    assert!(seven("Standard") >= 1, "stored spelling written for the cell text style");
+    assert_eq!(seven("STANDARD"), 0, "seeded spelling not substituted");
+}
+
+#[test]
+fn dimfxl_defaults_to_one_through_a_pre2007_dwg() {
+    let mut doc = CadDocument::with_version(DxfVersion::AC1018);
+    let _ = doc.dim_styles.get("Standard").expect("seeded Standard").clone();
+    let back = dwg_roundtrip(&doc);
+    let ds = back.dim_styles.get("Standard").expect("Standard survives");
+    assert_eq!(ds.dimfxl, 1.0);
+}
+
+/// A SHAPE whose DXF group 2 is a number (`7`): the number is the shape index DWG stores,
+/// so it must survive DXF->DWG (as the BS shape number) and DWG->DXF (back as group 2).
+#[test]
+fn numeric_shape_name_roundtrips_through_dwg() {
+    use acadrust::entities::{EntityType, Shape};
+    let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nSHAPE\n5\nA1\n330\n0\n100\nAcDbEntity\n8\n0\n100\nAcDbShape\n2\n7\n10\n1\n20\n2\n30\n0\n40\n1.0\n50\n0\n0\nENDSEC\n0\nEOF\n";
+    let doc = DxfReader::from_reader(Cursor::new(dxf.as_bytes())).expect("open dxf").read().expect("parse dxf");
+    let shape = match doc.entities().next() {
+        Some(EntityType::Shape(s)) => s,
+        other => panic!("shape read: {other:?}"),
+    };
+    assert_eq!(shape.shape_number, 7, "numeric group 2 is the shape index");
+    let back = dwg_roundtrip(&doc);
+    let shape = match back.entities().next() {
+        Some(EntityType::Shape(s)) => s,
+        other => panic!("shape read back: {other:?}"),
+    };
+    assert_eq!(shape.shape_number, 7, "shape index survives DWG");
+    assert_eq!(shape.shape_name, "7", "group 2 restored from the index");
+    // And the DXF rendition carries group 2 again.
+    let dxf_bytes = DxfWriter::new(&back).write_to_vec().unwrap();
+    let text = String::from_utf8_lossy(&dxf_bytes);
+    assert!(text.lines().collect::<Vec<_>>().windows(2).any(|w| w[0].trim() == "2" && w[1].trim() == "7"), "rendition group 2 is the shape index");
+    let _ = Shape::new();
+}
 
 fn binary_dxf_roundtrip(doc: CadDocument) -> CadDocument {
     let writer = DxfWriter::new_binary(&doc);
