@@ -129,6 +129,7 @@ pub fn read_classes_with_encoding(
         class.class_number = class_number;
         class.proxy_flags = ProxyFlags::from(proxy_flags_raw);
         class.was_zombie = was_zombie;
+        class.from_source = true;
         class.item_class_id = item_class_id;
         // 0x1F2 marks a graphical entity, 0x1F3 a non-graphical object. Without
         // this the flag stayed at its `false` default for every class, so any

@@ -3561,7 +3561,7 @@ impl<'a> SectionReader<'a> {
                 }
                 file_classes.push(class.dxf_name.clone());
                 if !class.dxf_name.is_empty() {
-                    document.classes.add_or_update(class);
+                    document.classes.add_or_update_by_pair(class);
                 }
             }
         }

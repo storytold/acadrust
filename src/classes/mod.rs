@@ -105,6 +105,12 @@ pub struct DxfClass {
     pub unknown1: i32,
     /// Second reserved class metadata value (normally zero).
     pub unknown2: i32,
+    /// The class arrived from a source file (read from DWG CLASSES, or restored
+    /// from a DXF's CLASSES by the bridge), as opposed to a decoder default.
+    /// Pre-2013 writers keep such classes (as zombies at zero instances) even
+    /// when no instance survives, since AutoCAD down-saves them that way.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub from_source: bool,
 }
 
 impl DxfClass {
@@ -124,6 +130,7 @@ impl DxfClass {
             maintenance_version: 0,
             unknown1: 0,
             unknown2: 0,
+            from_source: false,
         }
     }
 
@@ -200,6 +207,42 @@ impl DxfClassCollection {
         self.entries.push(class);
     }
 
+    /// Add a DXF-file class, deduping on the (dxf_name, cpp_class_name) pair.
+    ///
+    /// A DXF CLASSES section may register two C++ classes under one DXF name
+    /// (fsi_FSI-0201: `AEC_DISP_REP_BDG_SECTIONLINE_PLAN` for both
+    /// `AecDbDispRepBdgElevLinePlan` and `AecDbDispRepBdgSectionLinePlan`);
+    /// deduping on the DXF name alone drops one registration, and a later
+    /// DWG save writes the survivor under the shared name. An exact pair
+    /// re-registration (a seeded default meeting its file record) still
+    /// merges into one entry with the file's instance count.
+    pub fn add_or_update_by_pair(&mut self, mut class: DxfClass) {
+        let key = class.dxf_name.to_uppercase();
+        let cpp = class.cpp_class_name.to_uppercase();
+        if let Some(existing) = self.entries.iter_mut().find(|e| {
+            e.dxf_name.to_uppercase() == key && e.cpp_class_name.to_uppercase() == cpp
+        }) {
+            existing.instance_count = class.instance_count;
+            return;
+        }
+        if class.class_number < 500 {
+            // Its position names it, unless a source class already holds
+            // that number; two classes must never share one.
+            let positional = 500 + self.entries.len() as i16;
+            class.class_number = if self.entries.iter().any(|c| c.class_number == positional) {
+                self.entries
+                    .iter()
+                    .map(|c| c.class_number)
+                    .max()
+                    .unwrap_or(499)
+                    + 1
+            } else {
+                positional
+            };
+        }
+        self.push_preserving(class);
+    }
+
     /// Get a class by its DXF name (case-insensitive)
     pub fn get_by_name(&self, dxf_name: &str) -> Option<&DxfClass> {
         let key = dxf_name.to_uppercase();
@@ -243,7 +286,18 @@ impl DxfClassCollection {
     /// Modern proxy classes use layouts that the AC15 CLASSES stream cannot
     /// encode. Their presence makes strict readers reject the complete
     /// drawing, including otherwise valid primitive entities.
+    ///
+    /// Classes named in `also_keep` (the source file's own application
+    /// classes, passed by the bridge) are retained as well, marked zombie at
+    /// zero instances by the writer's reconciliation: AutoCAD down-saves
+    /// them exactly that way, and dropping them loses the application's
+    /// registration (and its instance-less classes, e.g. AEC's, wholesale).
     pub fn retain_legacy_dwg_classes(&mut self) {
+        self.retain_legacy_dwg_classes_keep(&[]);
+    }
+
+    /// [`Self::retain_legacy_dwg_classes`] plus the classes named in `also_keep`.
+    pub fn retain_legacy_dwg_classes_keep(&mut self, also_keep: &[&str]) {
         const LEGACY: &[&str] = &[
             "ACDBDICTIONARYWDFLT",
             "DICTIONARYVAR",
@@ -283,10 +337,13 @@ impl DxfClassCollection {
             "SPATIAL_FILTER",
             "GROUP",
             "MLINESTYLE",
+            "LONG_TRANSACTION",
         ];
 
-        self.entries
-            .retain(|class| LEGACY.contains(&class.dxf_name.to_ascii_uppercase().as_str()));
+        self.entries.retain(|class| {
+            let name = class.dxf_name.to_ascii_uppercase();
+            LEGACY.contains(&name.as_str()) || class.from_source || also_keep.iter().any(|k| k.eq_ignore_ascii_case(&name))
+        });
         self.name_index.clear();
         for (index, class) in self.entries.iter_mut().enumerate() {
             class.class_number = 500 + index as i16;
@@ -792,6 +849,47 @@ pub(crate) fn default_classes() -> Vec<DxfClass> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_profile_keeps_long_transaction() {
+        // LONG_TRANSACTION is a core class present in every DWG's class table since
+        // R14 (its objects use the fixed type code 76, so no record names it as
+        // required); the legacy profile must retain it like the other core classes.
+        let mut coll = DxfClassCollection::new();
+        coll.add_or_update(DxfClass::new("LONG_TRANSACTION", "AcDbLongTransaction"));
+        coll.add_or_update(DxfClass::new("SOMETHINGCUSTOM", "AcDbSomethingCustom"));
+        coll.retain_legacy_dwg_classes();
+        assert!(coll.contains("LONG_TRANSACTION"), "kept: {:?}", coll.iter().map(|c| &c.dxf_name).collect::<Vec<_>>());
+        assert!(!coll.contains("SOMETHINGCUSTOM"));
+    }
+
+    #[test]
+    fn test_collection_add_by_pair_keeps_cpp_variants_of_one_dxf_name() {
+        // fsi_FSI-0201 registers AEC_DISP_REP_BDG_SECTIONLINE_PLAN twice, for
+        // two different C++ classes; both registrations must survive.
+        let mut coll = DxfClassCollection::new();
+        coll.add_or_update_by_pair(DxfClass::new(
+            "AEC_DISP_REP_BDG_SECTIONLINE_PLAN",
+            "AecDbDispRepBdgElevLinePlan",
+        ));
+        coll.add_or_update_by_pair(DxfClass::new(
+            "AEC_DISP_REP_BDG_SECTIONLINE_PLAN",
+            "AecDbDispRepBdgSectionLinePlan",
+        ));
+        assert_eq!(coll.len(), 2);
+        let cpps: Vec<&str> = coll.iter().map(|c| c.cpp_class_name.as_str()).collect();
+        assert_eq!(cpps, ["AecDbDispRepBdgElevLinePlan", "AecDbDispRepBdgSectionLinePlan"]);
+
+        // The same pair again merges (seeded default vs file record).
+        let mut again = DxfClass::new(
+            "aec_disp_rep_bdg_sectionline_plan",
+            "AECDBDISPREPBDGELEVLINEPLAN",
+        );
+        again.instance_count = 7;
+        coll.add_or_update_by_pair(again);
+        assert_eq!(coll.len(), 2);
+        assert_eq!(coll.iter().next().unwrap().instance_count, 7);
+    }
 
     #[test]
     fn test_dxf_class_creation() {

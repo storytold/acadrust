@@ -56,6 +56,32 @@ pub fn write_classes_with_encoding(
 ) -> Vec<u8> {
     let encoding = encoding.into();
     let dwg_version = DwgVersion::from_dxf_version(version).unwrap_or(DwgVersion::AC15);
+    // A class that arrived through DXF has no DWG schema version (DXF class
+    // records carry none). Strict readers decode some object bodies (the
+    // associative classes) by the class's schema version, so fill the known
+    // default where the record has none.
+    let defaults: Vec<DxfClass> = if classes.iter().any(|c| c.dwg_version == 0 || c.maintenance_version == 0) {
+        crate::classes::default_classes()
+    } else {
+        Vec::new()
+    };
+    let schema_versions = |c: &DxfClass| -> (i32, i32) {
+        let (mut dv, mut mv) = (c.dwg_version, c.maintenance_version);
+        if dv == 0 || mv == 0 {
+            let def = defaults.iter().find(|d| {
+                d.dxf_name.eq_ignore_ascii_case(&c.dxf_name) || d.cpp_class_name.eq_ignore_ascii_case(&c.cpp_class_name)
+            });
+            if let Some(def) = def {
+                if dv == 0 {
+                    dv = def.dwg_version;
+                }
+                if mv == 0 {
+                    mv = def.maintenance_version;
+                }
+            }
+        }
+        (dv, mv)
+    };
 
     // R2007+: Use DwgMergedWriter with three-stream merge.
     // Text (class names via WriteVariableText) goes to the text sub-stream,
@@ -87,8 +113,9 @@ pub fn write_classes_with_encoding(
             writer.write_bit(c.was_zombie);
             writer.write_bit_short(c.item_class_id);
             writer.write_bit_long(c.instance_count);
-            writer.write_bit_long(c.dwg_version);
-            writer.write_bit_long(c.maintenance_version);
+            let (dv, mv) = schema_versions(c);
+            writer.write_bit_long(dv);
+            writer.write_bit_long(mv);
             writer.write_bit_long(c.unknown1);
             writer.write_bit_long(c.unknown2);
         }
@@ -121,8 +148,9 @@ pub fn write_classes_with_encoding(
 
             if version >= DxfVersion::AC1018 {
                 writer.write_bit_long(c.instance_count);
-                writer.write_bit_long(c.dwg_version);
-                writer.write_bit_long(c.maintenance_version);
+                let (dv, mv) = schema_versions(c);
+                writer.write_bit_long(dv);
+                writer.write_bit_long(mv);
                 writer.write_bit_long(c.unknown1);
                 writer.write_bit_long(c.unknown2);
             }
@@ -198,7 +226,32 @@ mod tests {
             maintenance_version: 0,
             unknown1: 0,
             unknown2: 0,
+            from_source: false,
         }
+    }
+
+    #[test]
+    fn schema_versions_filled_from_defaults() {
+        // A class that arrived through DXF carries no DWG schema version (DXF
+        // class records have none); the writer must fill the known default
+        // (27 for the associative classes) or strict readers decode those
+        // objects with the wrong layout and refuse the drawing.
+        let mut cls = make_test_class(500, "ACDBASSOCNETWORK");
+        cls.cpp_class_name = "AcDbAssocNetwork".into();
+        assert_eq!(cls.dwg_version, 0, "as a DXF import leaves it");
+        let written = write_classes(DxfVersion::AC1024, &[cls], 0);
+        let read = crate::io::dwg::dwg_stream_readers::classes_reader::read_classes(
+            &written,
+            DxfVersion::AC1024,
+            0,
+        )
+        .unwrap();
+        let back = read
+            .iter()
+            .find(|c| c.dxf_name.eq_ignore_ascii_case("ACDBASSOCNETWORK"))
+            .expect("class written");
+        assert_eq!(back.dwg_version, 27, "schema version filled from the default");
+        assert!(back.maintenance_version > 0, "maintenance version filled from the default");
     }
 
     #[test]
