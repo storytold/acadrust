@@ -237,7 +237,13 @@ fn split_attdef(doc: &mut CadDocument, a: &AttributeDefinition) -> Vec<Attribute
             line.insertion_point = a.insertion_point + offset;
             line.alignment_point = a.alignment_point + offset;
         }
-        line.tag = line_tag(&l.tag, i);
+        // The main ATTDEF keeps its real tag unless its position is locked:
+        // AutoCAD tags it <TAG>_001 only then (every main ATTRIB is tagged).
+        line.tag = if i == 0 && !a.lock_position {
+            a.tag.clone()
+        } else {
+            line_tag(&l.tag, i)
+        };
         line.default_value = text.clone();
         line.is_multiline = false;
         line.mtext_flag = MTextFlag::SingleLine;
