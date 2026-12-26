@@ -66,6 +66,15 @@ fn source_state_diagnostics(document: &CadDocument, diagnostics: &mut Vec<ReadDi
             }
         }
     }
+    // First record wins for a repeated handle, as a scan of the table would find it.
+    let mut records = HashMap::new();
+    for record in document.block_records.iter() {
+        records.entry(record.handle).or_insert(record);
+    }
+    let mut layers = HashMap::new();
+    for layer in document.layers.iter() {
+        layers.entry(layer.handle).or_insert(layer);
+    }
     for entity in &document.entities {
         let common = entity.common();
         let handle = common.handle;
@@ -74,11 +83,7 @@ fn source_state_diagnostics(document: &CadDocument, diagnostics: &mut Vec<ReadDi
             EntityType::BlockEnd(_) => ("ENDBLK", true),
             _ => continue,
         };
-        let record = document
-            .block_records
-            .iter()
-            .find(|record| record.handle == common.owner_handle);
-        match record {
+        match records.get(&common.owner_handle) {
             None => report(
                 "orphan-block-marker",
                 handle,
@@ -114,7 +119,7 @@ fn source_state_diagnostics(document: &CadDocument, diagnostics: &mut Vec<ReadDi
         let common = entity.common();
         let kind = entity.as_entity().entity_type();
         if let Some(layer_handle) = common.layer_handle.filter(|handle| !handle.is_null()) {
-            match document.layers.iter().find(|layer| layer.handle == layer_handle) {
+            match layers.get(&layer_handle) {
                 None => report(
                     "unresolved-layer-handle",
                     common.handle,
