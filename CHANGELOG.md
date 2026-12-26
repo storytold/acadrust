@@ -2,6 +2,7 @@
 
 ### Unreleased
 
+- **DWG: an older associative array saved as R2013 or later opens in AutoCAD** - an action parameter (`AcDbAssocActionParam`) read from a file before R2013 kept its leading word at 0 in an R2013 or R2018 DWG, and AutoCAD refused the whole drawing. The word is now 1 from R2013 on, for every kind of action parameter; earlier versions still hold 0.
 - **Tests: the survey-figure fixtures are hand-built synthetics (the
   vendor-content ruling)** - The three class-stream fixtures and the
   three traverse-constant arrays PR #738 shipped — bytes and coordinates
