@@ -72,6 +72,13 @@ pub use view::View;
 pub use vport::VPort;
 pub use vx::VxTableRecord;
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread started [`Table::iter`], so a test can tell a
+    /// lookup from a scan of the table without measuring time.
+    pub(crate) static TABLE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Base trait for all table entries
 pub trait TableEntry {
     /// Get the entry's unique handle
@@ -283,6 +290,8 @@ impl<T: TableEntry> Table<T> {
 
     /// Iterate over all entries
     pub fn iter(&self) -> impl Iterator<Item = &T> {
+        #[cfg(test)]
+        TABLE_SCANS.with(|scans| scans.set(scans.get() + 1));
         self.entries.values()
     }
 

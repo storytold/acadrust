@@ -66,6 +66,15 @@ fn source_state_diagnostics(document: &CadDocument, diagnostics: &mut Vec<ReadDi
             }
         }
     }
+    // First record wins for a repeated handle, as a scan of the table would find it.
+    let mut records = HashMap::new();
+    for record in document.block_records.iter() {
+        records.entry(record.handle).or_insert(record);
+    }
+    let mut layers = HashMap::new();
+    for layer in document.layers.iter() {
+        layers.entry(layer.handle).or_insert(layer);
+    }
     for entity in &document.entities {
         let common = entity.common();
         let handle = common.handle;
@@ -74,11 +83,7 @@ fn source_state_diagnostics(document: &CadDocument, diagnostics: &mut Vec<ReadDi
             EntityType::BlockEnd(_) => ("ENDBLK", true),
             _ => continue,
         };
-        let record = document
-            .block_records
-            .iter()
-            .find(|record| record.handle == common.owner_handle);
-        match record {
+        match records.get(&common.owner_handle) {
             None => report(
                 "orphan-block-marker",
                 handle,
@@ -114,7 +119,7 @@ fn source_state_diagnostics(document: &CadDocument, diagnostics: &mut Vec<ReadDi
         let common = entity.common();
         let kind = entity.as_entity().entity_type();
         if let Some(layer_handle) = common.layer_handle.filter(|handle| !handle.is_null()) {
-            match document.layers.iter().find(|layer| layer.handle == layer_handle) {
+            match layers.get(&layer_handle) {
                 None => report(
                     "unresolved-layer-handle",
                     common.handle,
@@ -8705,6 +8710,141 @@ mod tests {
             message.contains("ZIGZAG") && message.contains("ltypeshp.shx"),
             "{message}"
         );
+    }
+
+    /// The reports for `document` as (code, handle, message), and how many
+    /// table scans making them took.
+    fn reports_and_scans(document: &CadDocument) -> (Vec<(String, u64, String)>, usize) {
+        use crate::tables::TABLE_SCANS;
+        let mut diagnostics = Vec::new();
+        let before = TABLE_SCANS.with(|scans| scans.get());
+        source_state_diagnostics(document, &mut diagnostics);
+        let scans = TABLE_SCANS.with(|scans| scans.get()) - before;
+        let reports = diagnostics
+            .into_iter()
+            .map(|diagnostic| {
+                let handle = diagnostic
+                    .record_handle
+                    .expect("every report names a record");
+                (diagnostic.code, handle, diagnostic.message)
+            })
+            .collect();
+        (reports, scans)
+    }
+
+    /// Every BLOCK and ENDBLK is checked against the record that owns it. The
+    /// record is looked up, not searched for: a drawing with more blocks takes
+    /// no more scans of the table (#41). A marker without a record is still
+    /// reported, and of two records with one handle the first still counts.
+    #[test]
+    fn block_marker_checks_do_not_scan_the_records_per_marker() {
+        fn record(name: &str, handle: u64, block: u64, end: u64) -> crate::tables::BlockRecord {
+            let mut record = crate::tables::BlockRecord::new(name);
+            record.handle = Handle::new(handle);
+            record.block_entity_handle = Handle::new(block);
+            record.block_end_handle = Handle::new(end);
+            record
+        }
+        fn add_markers(document: &mut CadDocument, owner: u64, block: u64, end: u64) {
+            let mut start = Block::new("", crate::types::Vector3::ZERO);
+            start.common.handle = Handle::new(block);
+            start.common.owner_handle = Handle::new(owner);
+            document.add_entity(EntityType::Block(start)).unwrap();
+            let mut stop = BlockEnd::new();
+            stop.common.handle = Handle::new(end);
+            stop.common.owner_handle = Handle::new(owner);
+            document.add_entity(EntityType::BlockEnd(stop)).unwrap();
+        }
+        let drawing = |blocks: u64| {
+            let mut document = CadDocument::new();
+            for (name, block, end) in [("FIRST", 0x9001, 0x9002), ("SECOND", 0x9003, 0x9004)] {
+                let repeated = record(name, 0x9000, block, end);
+                document.block_records.add(repeated).unwrap();
+            }
+            add_markers(&mut document, 0x9000, 0x9003, 0x9002);
+            add_markers(&mut document, 0x9100, 0x9101, 0x9102);
+            for index in 0..blocks {
+                let handle = 0x10000 + index * 0x10;
+                let own = record(&format!("B{index}"), handle, handle + 1, handle + 2);
+                document.block_records.add(own).unwrap();
+                add_markers(&mut document, handle, handle + 1, handle + 2);
+            }
+            document
+        };
+
+        let (few, few_scans) = reports_and_scans(&drawing(10));
+        let (many, many_scans) = reports_and_scans(&drawing(40));
+        let expected = [
+            (
+                "block-marker-mismatch",
+                0x9003,
+                "Block record \"FIRST\" names BLOCK 0x9001, but the BLOCK it owns is 0x9003",
+            ),
+            (
+                "orphan-block-marker",
+                0x9101,
+                "BLOCK 0x9101 is owned by 0x9100, which is not a block record",
+            ),
+            (
+                "orphan-block-marker",
+                0x9102,
+                "ENDBLK 0x9102 is owned by 0x9100, which is not a block record",
+            ),
+        ]
+        .map(|(code, handle, message)| (code.to_string(), handle, message.to_string()));
+        assert_eq!(few, expected);
+        assert_eq!(many, expected);
+        assert_eq!(few_scans, many_scans, "table scans grow with the blocks");
+    }
+
+    /// The layer an entity refers to is looked up, not searched for: a drawing
+    /// with more entities takes no more scans of the table (#41). A reference
+    /// to a missing layer is still reported, and of two layers with one handle
+    /// the first still counts.
+    #[test]
+    fn layer_checks_do_not_scan_the_layers_per_entity() {
+        fn add_line(document: &mut CadDocument, handle: u64, layer: &str, layer_handle: u64) {
+            let mut line = Line::new();
+            line.common.handle = Handle::new(handle);
+            line.common.layer = layer.into();
+            line.common.layer_handle = Some(Handle::new(layer_handle));
+            document.add_entity(EntityType::Line(line)).unwrap();
+        }
+        let drawing = |lines: u64| {
+            let mut document = CadDocument::new();
+            for (name, handle) in [("FIRST", 0x9000), ("SECOND", 0x9000), ("WALLS", 0x9001)] {
+                let mut layer = crate::tables::Layer::new(name);
+                layer.handle = Handle::new(handle);
+                document.layers.add(layer).unwrap();
+            }
+            add_line(&mut document, 0x9101, "FIRST", 0x9000);
+            add_line(&mut document, 0x9102, "SECOND", 0x9000);
+            add_line(&mut document, 0x9103, "WALLS", 0x9002);
+            for index in 0..lines {
+                add_line(&mut document, 0x10000 + index, "WALLS", 0x9001);
+            }
+            document
+        };
+
+        let (few, few_scans) = reports_and_scans(&drawing(10));
+        let (many, many_scans) = reports_and_scans(&drawing(40));
+        let expected = [
+            (
+                "layer-name-handle-mismatch",
+                0x9102,
+                "LINE 0x9102 names layer \"SECOND\" but references \"FIRST\" (0x9000)",
+            ),
+            (
+                "unresolved-layer-handle",
+                0x9103,
+                "LINE 0x9103 references layer 0x9002, which is not in the layer table; \
+                 it reads as layer \"WALLS\"",
+            ),
+        ]
+        .map(|(code, handle, message)| (code.to_string(), handle, message.to_string()));
+        assert_eq!(few, expected);
+        assert_eq!(many, expected);
+        assert_eq!(few_scans, many_scans, "table scans grow with the entities");
     }
 }
 
