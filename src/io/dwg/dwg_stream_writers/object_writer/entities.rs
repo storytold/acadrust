@@ -815,7 +815,7 @@ impl<'a> DwgObjectWriter<'a> {
             // Width factor BD 41
             self.writer.write_bit_double(e.width_factor);
             // Text value TV 1
-            self.writer.write_variable_text(&e.value);
+            self.write_styled_variable_text(&e.value, &e.style);
             // Generation BS 71
             self.writer.write_bit_short(e.generation_flags);
             // Horiz align BS 72
@@ -893,7 +893,7 @@ impl<'a> DwgObjectWriter<'a> {
                 self.writer.write_raw_double(e.width_factor);
             }
             // Text value TV 1
-            self.writer.write_variable_text(&e.value);
+            self.write_styled_variable_text(&e.value, &e.style);
             // Generation BS 71 — present if !(DataFlags & 0x20)
             if (data_flags & 0x20) == 0 {
                 self.writer.write_bit_short(e.generation_flags);
@@ -1422,6 +1422,7 @@ impl<'a> DwgObjectWriter<'a> {
             att.height,
             att.width_factor,
             &att.value,
+            &att.text_style,
             att.text_generation_flags,
             att.horizontal_alignment as i16,
             att.vertical_alignment as i16,
@@ -4925,6 +4926,7 @@ impl<'a> DwgObjectWriter<'a> {
             e.height,
             e.width_factor,
             &e.default_value,
+            &e.text_style,
             e.text_generation_flags,
             e.horizontal_alignment as i16,
             e.vertical_alignment as i16,
@@ -5007,6 +5009,7 @@ impl<'a> DwgObjectWriter<'a> {
             e.height,
             e.width_factor,
             &e.value,
+            &e.text_style,
             e.text_generation_flags,
             e.horizontal_alignment as i16,
             e.vertical_alignment as i16,
@@ -5065,6 +5068,21 @@ impl<'a> DwgObjectWriter<'a> {
 
     // â”€â”€ Shared text entity data (used by AttDef/AttEntity) â”€â”€â”€â”€â”€â”€â”€â”€
 
+    fn style_has_big_font(&self, style_name: &str) -> bool {
+        self.document
+            .text_styles
+            .get(style_name)
+            .is_some_and(|style| !style.big_font_file.trim().is_empty())
+    }
+
+    fn write_styled_variable_text(&mut self, text: &str, style_name: &str) {
+        if self.style_has_big_font(style_name) {
+            self.writer.write_bigfont_variable_text(text);
+        } else {
+            self.writer.write_variable_text(text);
+        }
+    }
+
     /// Write the TEXT entity data structure shared by Text, AttDef, and AttEntity.
     /// This matches the C# `writeTextEntity` method.
     #[allow(clippy::too_many_arguments)]
@@ -5079,6 +5097,7 @@ impl<'a> DwgObjectWriter<'a> {
         height: f64,
         width_factor: f64,
         text_value: &str,
+        text_style: &str,
         generation: i16,
         horizontal_alignment: i16,
         vertical_alignment: i16,
@@ -5096,7 +5115,7 @@ impl<'a> DwgObjectWriter<'a> {
             self.writer.write_bit_double(rotation);
             self.writer.write_bit_double(height);
             self.writer.write_bit_double(width_factor);
-            self.writer.write_variable_text(text_value);
+            self.write_styled_variable_text(text_value, text_style);
             self.writer.write_bit_short(generation);
             self.writer.write_bit_short(horizontal_alignment);
             self.writer.write_bit_short(vertical_alignment);
@@ -5163,7 +5182,7 @@ impl<'a> DwgObjectWriter<'a> {
                 self.writer.write_raw_double(width_factor);
             }
             // Text value TV 1
-            self.writer.write_variable_text(text_value);
+            self.write_styled_variable_text(text_value, text_style);
             // Generation BS 71 — if !(flags & 0x20)
             if (data_flags & 0x20) == 0 {
                 self.writer.write_bit_short(generation);
