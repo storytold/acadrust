@@ -601,6 +601,26 @@ impl DwgBitWriter {
         }
     }
 
+    /// Write a variable-length text string whose style references an SHX
+    /// bigfont.
+    ///
+    /// For R2007+ this is identical to [`Self::write_variable_text`] (UTF-16LE).
+    /// For pre-R2007, non-ASCII characters are emitted as pure-ASCII MIF/CIF
+    /// escapes so external readers do not decode raw bytes using a mismatched
+    /// bigfont code page.
+    pub(crate) fn write_bigfont_variable_text(&mut self, text: &str) {
+        if text.is_empty() || self.version.uses_unicode_text() {
+            self.write_variable_text(text);
+            return;
+        }
+        let mut encoded = crate::io::dxf::code_page::encode_legacy_string_mif(text, self.encoding);
+        if encoded.len() > i16::MAX as usize {
+            encoded = crate::io::dxf::code_page::encode_legacy_string(text, self.encoding);
+        }
+        self.write_bit_short(encoded.len() as i16);
+        self.write_bytes(&encoded);
+    }
+
     /// Write a Unicode text string (TU type, R2007+ only).
     ///
     /// RS length (char count + 1 for null) + UTF-16LE bytes + 2-byte null terminator.

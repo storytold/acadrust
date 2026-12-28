@@ -134,7 +134,7 @@ fn gbk_codepage_text_roundtrip() {
     let doc = text_document("ANSI_936", "中文文本");
     let rt = read_dwg(DwgWriter::write_to_vec(&doc).unwrap());
     assert_eq!(first_text_value(&rt), "中文文本");
-    assert_eq!(rt.header.code_page, "GB2312");
+    assert_eq!(rt.header.code_page, "ANSI_936");
 }
 
 #[test]

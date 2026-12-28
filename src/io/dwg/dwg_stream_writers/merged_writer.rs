@@ -360,6 +360,15 @@ impl DwgMergedWriter {
         }
     }
 
+    /// Write a variable-length text string whose style references an SHX
+    /// bigfont.
+    pub(crate) fn write_bigfont_variable_text(&mut self, value: &str) {
+        match self.mode {
+            MergeMode::ThreeStream => self.text.write_bigfont_variable_text(value),
+            MergeMode::TwoStream => self.main.write_bigfont_variable_text(value),
+        }
+    }
+
     /// Write one preserved opaque bit to the text stream.
     pub fn write_text_bit(&mut self, value: bool) {
         match self.mode {

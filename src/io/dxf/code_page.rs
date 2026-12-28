@@ -316,13 +316,14 @@ pub fn dwg_code_page_name(index: u16) -> &'static str {
         28 => "ANSI_1250",
         29 => "ANSI_1251",
         30 => "ANSI_1252",
-        31 | 39 => "GB2312",
+        31 => "GB2312",
         32 => "ANSI_1253",
         33 => "ANSI_1254",
         34 => "ANSI_1255",
         35 => "ANSI_1256",
         36 => "ANSI_1257",
         37 => "ANSI_874",
+        39 => "ANSI_936",
         43 => "UTF-8",
         44 => "ANSI_1258",
         _ => "ANSI_1252",
@@ -371,13 +372,14 @@ pub fn dwg_code_page_index(code_page: &str) -> u16 {
         "ansi_1250" | "ansi1250" => 28,
         "ansi_1251" | "ansi1251" => 29,
         "ansi_1252" | "ansi1252" => 30,
-        "gb2312" | "ansi_936" => 31,
+        "gb2312" => 31,
         "ansi_1253" | "ansi1253" => 32,
         "ansi_1254" | "ansi1254" => 33,
         "ansi_1255" | "ansi1255" => 34,
         "ansi_1256" | "ansi1256" => 35,
         "ansi_1257" | "ansi1257" => 36,
         "ansi_874" => 37,
+        "ansi_936" => 39,
         "utf-8" | "utf8" | "unicode" => 43,
         "ansi_1258" | "ansi1258" => 44,
         _ => 30,
@@ -508,6 +510,62 @@ pub fn encode_legacy_string(text: &str, encoding: impl Into<LegacyEncoding>) -> 
             }
         } else {
             out.extend_from_slice(&bytes);
+        }
+    }
+    out
+}
+
+fn mif_index_for_encoding(encoding: LegacyEncoding) -> Option<char> {
+    if encoding == encoding_rs::SHIFT_JIS.into() {
+        Some('1')
+    } else if encoding == encoding_rs::BIG5.into() {
+        Some('2')
+    } else if encoding == encoding_rs::EUC_KR.into() {
+        Some('3')
+    } else if encoding == LegacyEncoding::Johab {
+        Some('4')
+    } else if encoding == encoding_rs::GBK.into() {
+        Some('5')
+    } else {
+        None
+    }
+}
+
+/// Encode a string to a legacy (pre-UTF-16) DWG code page using ASCII-only
+/// MIF (`\M+nXXYY`) and CIF (`\U+XXXX`) escapes for non-ASCII characters.
+///
+/// Text entities whose `STYLE` references an SHX bigfont (for example,
+/// `bigfont.shx`, `chineset.shx`, or `whgtxt.shx`) are decoded by external DWG
+/// readers under the bigfont's own double-byte code page rather than the file
+/// header's code page. Emitting pure ASCII MIF/CIF escapes keeps every
+/// character unambiguous regardless of the style's bigfont and round-trips
+/// through [`decode_legacy_escapes_in`].
+pub fn encode_legacy_string_mif(text: &str, encoding: impl Into<LegacyEncoding>) -> Vec<u8> {
+    if text.is_ascii() {
+        return text.as_bytes().to_vec();
+    }
+    let encoding = encoding.into();
+    let mif_digit = mif_index_for_encoding(encoding);
+    let mut out = Vec::with_capacity(text.len() * 2);
+    let mut buf = [0u8; 4];
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            out.push(ch as u8);
+            continue;
+        }
+        if let Some(digit) = mif_digit {
+            let ch_str: &str = ch.encode_utf8(&mut buf);
+            let (bytes, _, unmappable) = encoding.encode(ch_str);
+            if !unmappable && bytes.len() == 2 && encoding.decode(&bytes).0 == ch_str {
+                out.extend_from_slice(
+                    format!("\\M+{}{:02X}{:02X}", digit, bytes[0], bytes[1]).as_bytes(),
+                );
+                continue;
+            }
+        }
+        let mut units = [0u16; 2];
+        for unit in ch.encode_utf16(&mut units) {
+            out.extend_from_slice(format!("\\U+{:04X}", unit).as_bytes());
         }
     }
     out
@@ -800,5 +858,37 @@ mod tests {
         let encoded = encode_legacy_string("a中b😀c", encoding_rs::WINDOWS_1252);
         let text = String::from_utf8(encoded).unwrap();
         assert_eq!(decode_cif_escapes(&text), "a中b😀c");
+    }
+
+    #[test]
+    fn test_encode_legacy_string_mif_escapes() {
+        assert_eq!(encode_legacy_string_mif("AB12", encoding_rs::GBK), b"AB12");
+        assert_eq!(
+            String::from_utf8(encode_legacy_string_mif("件号", encoding_rs::GBK)).unwrap(),
+            r"\M+5BCFE\M+5BAC5"
+        );
+        // Non-GBK characters (Ø) and astral-plane characters fall back to CIF.
+        assert_eq!(
+            String::from_utf8(encode_legacy_string_mif("AØ😀B", encoding_rs::GBK)).unwrap(),
+            r"A\U+00D8\U+D83D\U+DE00B"
+        );
+        // Single-byte Shift-JIS half-width katakana cannot use 2-byte MIF and falls back to CIF.
+        assert_eq!(
+            String::from_utf8(encode_legacy_string_mif("日ｱ", encoding_rs::SHIFT_JIS)).unwrap(),
+            r"\M+193FA\U+FF71"
+        );
+        assert_eq!(
+            String::from_utf8(encode_legacy_string_mif("\u{AC00}", LegacyEncoding::Johab)).unwrap(),
+            r"\M+48861"
+        );
+        // Round-trip through decode_legacy_escapes_in.
+        let sample = "简体中文，2处“a”±0.5°Ø😀";
+        let encoded = encode_legacy_string_mif(sample, encoding_rs::GBK);
+        assert!(encoded.is_ascii());
+        let encoded_str = String::from_utf8(encoded).unwrap();
+        assert_eq!(
+            decode_legacy_escapes_in(&encoded_str, encoding_rs::GBK),
+            sample
+        );
     }
 }

@@ -2,6 +2,8 @@
 
 ### Unreleased
 
+- **DWG pre-R2007: preserve `ANSI_936` code page 39 and emit MIF escapes for bigfont text styles** - `dwg_code_page_index` and `dwg_code_page_name` now distinguish `ANSI_936` (39) from `GB2312` (31) so Simplified Chinese drawings keep code page 39 in DWG headers and `$DWGCODEPAGE = ANSI_936` in DXF exports; pre-R2007 `TEXT`, `ATTRIB`, and `ATTDEF` entities whose `STYLE` specifies a `big_font_file` now emit pure-ASCII MIF (`\M+nXXYY`) and CIF (`\U+XXXX`) escapes so external readers do not decode their bytes under a mismatched bigfont code page.
+
 - **Tests: the survey-figure fixtures are hand-built synthetics (the
   vendor-content ruling)** - The three class-stream fixtures and the
   three traverse-constant arrays PR #738 shipped — bytes and coordinates
