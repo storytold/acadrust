@@ -180,10 +180,31 @@ fn read_dependency(reader: &mut DwgMergedReader) -> AssocDependency {
 /// read is bounded before it is attempted.
 fn read_persistent_subent(
     reader: &mut DwgMergedReader,
-    version: DwgVersion,
+    _version: DwgVersion,
     dxf_version: DxfVersion,
 ) -> AssocPersistentSubentId {
-    let compact_layout = version.r2013_plus(dxf_version)
+    // The compact numeric form is used at every version by this writer (and
+    // by AutoCAD from R2013 on); older files carry the class name as text.
+    // From R2007 the text form is the only text left in the separate text
+    // stream before this point, so its presence distinguishes the two.
+    // Before R2007 there is no separate text stream (`text_remaining_bits`
+    // is always zero) and the class name is inline in the main stream, so
+    // peek at it: an identifier-shaped string (every known subentity class
+    // name is one) is the text form, anything else restores the position
+    // and reads the compact form.
+    let mut peeked_text: Option<String> = None;
+    if dxf_version < DxfVersion::AC1021 {
+        let position = reader.position_in_bits();
+        let candidate = reader.try_read_variable_text().filter(|name| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
+        if candidate.is_some() && reader.main_remaining_bits() >= 1 {
+            peeked_text = candidate;
+        } else {
+            reader.set_position_in_bits(position);
+        }
+    }
+    let compact_layout = peeked_text.is_none()
         && reader.text_remaining_bits() == 0
         // The known compact class codes (1, 3 and 5) use a one-byte BL
         // payload: leading flag + 2-bit prefix + 8-bit code + compound flag.
@@ -216,7 +237,8 @@ fn read_persistent_subent(
             leading_flag,
         }
     } else {
-        let class_name = reader.try_read_variable_text().unwrap_or_default();
+        let class_name = peeked_text
+            .unwrap_or_else(|| reader.try_read_variable_text().unwrap_or_default());
         let class_code =
             AssocPersistentSubentId::code_for_class_name(&class_name).unwrap_or_default();
         let dependent_on_compound_object = reader.main_remaining_bits() >= 1 && reader.read_bit();
@@ -613,6 +635,9 @@ fn read_array_item(reader: &mut DwgMergedReader) -> AssocArrayItem {
         x_direction,
         transform,
         relative_transform,
+        // The first handle is stored only when the 0x08 flag is set (the
+        // writer sets it whenever it stores one); older files with only
+        // 0x10 set store just the second handle.
         first_handle: (flags & 0x08 != 0).then(|| handle(reader)),
         second_handle: (flags & 0x10 != 0).then(|| handle(reader)),
     }
@@ -1596,12 +1621,13 @@ pub fn read_associative_data(
 
 #[cfg(test)]
 mod tests {
-    use super::{read_associative_data, read_surface_action};
+    use super::{read_array_item, read_associative_data, read_persistent_subent, read_surface_action};
     use crate::io::dwg::dwg_reference_type::DwgReferenceType::HardPointer;
     use crate::io::dwg::dwg_stream_readers::merged_reader::DwgMergedReader;
     use crate::io::dwg::dwg_stream_writers::merged_writer::DwgMergedWriter;
     use crate::io::dwg::dwg_version::DwgVersion;
     use crate::objects::{AssocSurfaceActionKind, AssociativeData};
+    use crate::types::Vector3;
     use crate::types::DxfVersion;
 
     /// The surface-body fields every surface action stores after the action
@@ -1683,6 +1709,82 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(asm_body_param(true).is_none());
+    }
+
+    /// AC1018 (pre-R2007) has no separate text stream: the old writer stored
+    /// the class name inline in the main stream, followed by the compound
+    /// flag. `text_remaining_bits()` is zero there too, so the inline form
+    /// must not be misread as the compact numeric form.
+    #[test]
+    fn persistent_subent_reads_old_inline_text_form_pre_r2007() {
+        let dwg = DwgVersion::AC18;
+        let dxf = DxfVersion::AC1018;
+        let mut writer = DwgMergedWriter::new(dwg, dxf);
+        writer.write_variable_text("AcDbAssocEdgePersSubentId");
+        writer.write_bit(true);
+        let mut reader = DwgMergedReader::new(writer.merge(), dxf, writer.handle_start_bits());
+        let subent = read_persistent_subent(&mut reader, dwg, dxf);
+        assert_eq!(subent.class_name, "AcDbAssocEdgePersSubentId");
+        assert_eq!(subent.class_code, 3);
+        assert!(subent.dependent_on_compound_object);
+        assert!(subent.values.is_empty());
+    }
+
+    /// The compact numeric form written at AC1018 must retain all three
+    /// values the code-3 (edge) class stores.
+    #[test]
+    fn persistent_subent_reads_compact_form_pre_r2007_with_three_values() {
+        let dwg = DwgVersion::AC18;
+        let dxf = DxfVersion::AC1018;
+        let mut writer = DwgMergedWriter::new(dwg, dxf);
+        writer.write_bit(false);
+        writer.write_bit_long(3);
+        for value in [11, 22, 33] {
+            writer.write_bit_long(value);
+        }
+        writer.write_bit(true);
+        let mut reader = DwgMergedReader::new(writer.merge(), dxf, writer.handle_start_bits());
+        let subent = read_persistent_subent(&mut reader, dwg, dxf);
+        assert_eq!(subent.class_name, "AcDbAssocEdgePersSubentId");
+        assert_eq!(subent.class_code, 3);
+        assert_eq!(subent.values, vec![11, 22, 33]);
+        assert!(subent.dependent_on_compound_object);
+    }
+
+    /// Old array items with only the 0x10 flag set store just the second
+    /// handle; the next item must still decode from its own fields.
+    #[test]
+    fn array_item_reads_old_form_with_only_second_handle() {
+        use crate::io::dwg::dwg_reference_type::DwgReferenceType::SoftPointer;
+        let dwg = DwgVersion::AC18;
+        let dxf = DxfVersion::AC1018;
+        let mut writer = DwgMergedWriter::new(dwg, dxf);
+        // Item 1: flags 0x10 only — no first handle stored.
+        writer.write_bit_long(1);
+        for loc in [1, 2, 3] {
+            writer.write_bit_long(loc);
+        }
+        writer.write_bit_long(0x10);
+        writer.write_3bit_double(Vector3::new(1.0, 0.0, 0.0));
+        writer.write_handle(SoftPointer, 0x111);
+        // Item 2: both handles stored (0x08 | 0x10).
+        writer.write_bit_long(1);
+        for loc in [4, 5, 6] {
+            writer.write_bit_long(loc);
+        }
+        writer.write_bit_long(0x18);
+        writer.write_3bit_double(Vector3::new(0.0, 1.0, 0.0));
+        writer.write_handle(SoftPointer, 0x222);
+        writer.write_handle(SoftPointer, 0x333);
+        let mut reader = DwgMergedReader::new(writer.merge(), dxf, writer.handle_start_bits());
+        reader.set_ref_handle(0);
+        let first = read_array_item(&mut reader);
+        assert_eq!(first.first_handle, None);
+        assert_eq!(first.second_handle.map(|h| h.value()), Some(0x111));
+        let second = read_array_item(&mut reader);
+        assert_eq!(second.location, [4, 5, 6]);
+        assert_eq!(second.first_handle.map(|h| h.value()), Some(0x222));
+        assert_eq!(second.second_handle.map(|h| h.value()), Some(0x333));
     }
 
     #[test]
