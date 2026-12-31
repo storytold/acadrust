@@ -76,6 +76,23 @@ fn dxf_annoallvisible_private_variable_reads_its_290_value() {
     assert!(!h.anno_all_visible, "290 0 clears anno_all_visible");
 }
 
+/// The private `$ANNOALLVISIBLE` variable is written only when set: a default
+/// false DXF stays free of a nonstandard variable, and a set flag survives a
+/// DXF cycle through group 290.
+#[test]
+fn dxf_annoallvisible_is_written_only_when_set() {
+    let plain = String::from_utf8_lossy(&acadrust::DxfWriter::new(&acadrust::CadDocument::new()).write_to_vec().unwrap()).into_owned();
+    assert!(!plain.contains("$ANNOALLVISIBLE"), "default DXF omits the private variable");
+    let mut doc = acadrust::CadDocument::new();
+    doc.header.anno_all_visible = true;
+    let written = String::from_utf8_lossy(&acadrust::DxfWriter::new(&doc).write_to_vec().unwrap()).into_owned();
+    let lines: Vec<&str> = written.lines().map(str::trim).collect();
+    let at = lines.iter().position(|l| *l == "$ANNOALLVISIBLE").expect("set flag is written");
+    assert_eq!((lines[at + 1], lines[at + 2]), ("290", "1"), "the DWG bit is carried by group 290");
+    let back = acadrust::DxfReader::from_reader(std::io::Cursor::new(written.into_bytes())).unwrap().read().unwrap();
+    assert!(back.header.anno_all_visible, "set flag survives a DXF cycle");
+}
+
 #[test]
 fn dxf_annoallvisible_without_value_keeps_next_variable() {
     // A value-less $ANNOALLVISIBLE must not consume the next variable's

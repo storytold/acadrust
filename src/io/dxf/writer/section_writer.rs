@@ -934,9 +934,12 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
 
         // === Annotative visibility ===
         // No standard DXF variable carries it; DWG header flags bit 0x1000 does. Writing it
-        // under its system-variable name (290) keeps the bit alive across a DXF cycle, which
-        // the DWG bridge relies on; other readers ignore the unknown variable.
-        self.write_header_variable("$ANNOALLVISIBLE", |w| w.write_bool(290, hdr.anno_all_visible))?;
+        // under its system-variable name (290) only when set keeps the bit alive across a DXF
+        // cycle without adding a nonstandard variable to every default export (other readers
+        // may flag unknown header variables for recovery).
+        if hdr.anno_all_visible {
+            self.write_header_variable("$ANNOALLVISIBLE", |w| w.write_bool(290, true))?;
+        }
 
         // === Time ===
         self.write_header_variable("$TDCREATE", |w| w.write_double(40, hdr.create_date_julian))?;
