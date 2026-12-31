@@ -4707,6 +4707,10 @@ impl CadDocument {
             .insert(handle, ObjectType::Dictionary(dictionary));
         if let Some(entity) = self.get_entity_mut(owner) {
             entity.common_mut().xdictionary_handle = Some(handle);
+        } else if let Some(view) = self.views.iter_mut().find(|v| v.handle == owner) {
+            view.xdictionary_handle = Some(handle);
+        } else if let Some(record) = self.block_records.iter_mut().find(|b| b.handle == owner) {
+            record.xdictionary_handle = Some(handle);
         }
         self.xdic_by_handle.insert(owner, handle);
         handle
@@ -6320,6 +6324,7 @@ impl CadDocument {
         // have handles that collide with file-sourced handles.
         let mut remap: Vec<(Handle, Handle)> = Vec::new();
         let mut obj_handles: Vec<Handle> = self.objects.keys().copied().collect();
+        let old_object_handles: std::collections::HashSet<u64> = obj_handles.iter().map(|h| h.value()).collect();
         obj_handles.sort_by_key(|handle| handle.value());
         for old_h in obj_handles {
             if non_object_used.contains(&old_h.value()) {
@@ -6823,9 +6828,32 @@ impl CadDocument {
                 if let Some(value) = self.object_xdata.remove(old_handle) {
                     self.object_xdata.insert(*new_handle, value);
                 }
-                if let Some(mut value) = self.xdic_by_handle.remove(old_handle) {
-                    remap_object_handle(&mut value);
-                    self.xdic_by_handle.insert(*new_handle, value);
+                // `xdic_by_handle` is keyed by the OWNER, not the dictionary:
+                // remap the dictionary value, and the key only when the owner
+                // itself was a moved object (a table/entity owner keeps its
+                // handle even when a colliding object is reassigned).
+                let record_owner = |owner: Handle| -> bool {
+                    self.entity_index.contains_key(&owner)
+                        || self.layers.iter().any(|e| e.handle == owner)
+                        || self.line_types.iter().any(|e| e.handle == owner)
+                        || self.text_styles.iter().any(|e| e.handle == owner)
+                        || self.dim_styles.iter().any(|e| e.handle == owner)
+                        || self.app_ids.iter().any(|e| e.handle == owner)
+                        || self.views.iter().any(|e| e.handle == owner)
+                        || self.vports.iter().any(|e| e.handle == owner)
+                        || self.ucss.iter().any(|e| e.handle == owner)
+                        || self.vx_table.iter().any(|e| e.handle == owner)
+                        || self.block_records.iter().any(|e| e.handle == owner)
+                };
+                let entries: Vec<_> = self.xdic_by_handle.drain().collect();
+                for (mut owner, mut dict) in entries {
+                    if old_object_handles.contains(&owner.value()) && !record_owner(owner) {
+                        if let Some(new_owner) = remap_map.get(&owner.value()) {
+                            owner = *new_owner;
+                        }
+                    }
+                    remap_object_handle(&mut dict);
+                    self.xdic_by_handle.insert(owner, dict);
                 }
                 if let Some(mut values) = self.reactors_by_handle.remove(old_handle) {
                     for handle in &mut values {
@@ -6877,10 +6905,13 @@ impl CadDocument {
                 }
             }
 
-            // Update block record layout references
+            // Update block record layout and extension-dictionary references
             for br in self.block_records.iter_mut() {
                 if let Some(new_h) = remap_map.get(&br.layout.value()) {
                     br.layout = *new_h;
+                }
+                if let Some(xdict) = br.xdictionary_handle.as_mut() {
+                    remap_object_handle(xdict);
                 }
             }
 
@@ -6889,6 +6920,9 @@ impl CadDocument {
                 remap_object_handle(&mut view.live_section_handle);
                 remap_object_handle(&mut view.visual_style_handle);
                 remap_object_handle(&mut view.sun_handle);
+                if let Some(xdict) = view.xdictionary_handle.as_mut() {
+                    remap_object_handle(xdict);
+                }
             }
             for vport in self.vports.iter_mut() {
                 remap_object_handle(&mut vport.background_handle);
@@ -7164,4 +7198,36 @@ fn valid_symbol_table_name(name: &str) -> bool {
                     '<' | '>' | '/' | '\\' | '"' | ':' | ';' | '?' | '*' | '|' | ',' | '=' | '`'
                 )
         })
+}
+
+#[cfg(test)]
+mod xdictionary_remap_tests {
+    use super::*;
+    use crate::objects::{Dictionary, ObjectType};
+    use crate::tables::View;
+
+    #[test]
+    fn view_xdictionary_field_follows_a_remapped_dictionary() {
+        let mut doc = CadDocument::new();
+        let mut view = View::new("Collide");
+        view.handle = Handle::new(0x9000);
+        let view_handle = view.handle;
+        let mut dict = Dictionary::new();
+        dict.handle = view_handle;
+        dict.owner = view_handle;
+        let dict_handle = dict.handle;
+        doc.objects.insert(dict_handle, ObjectType::Dictionary(dict));
+        doc.xdic_by_handle.insert(view_handle, dict_handle);
+        view.xdictionary_handle = Some(dict_handle);
+        doc.views.add_or_replace(view);
+        doc.resolve_references();
+        let moved = *doc.xdic_by_handle.get(&view_handle).expect("owner map remapped");
+        assert_ne!(moved, view_handle, "colliding dictionary moved");
+        assert!(doc.objects.contains_key(&moved));
+        assert_eq!(
+            doc.views.get("Collide").unwrap().xdictionary_handle,
+            Some(moved),
+            "VIEW's xdictionary field follows the moved dictionary"
+        );
+    }
 }

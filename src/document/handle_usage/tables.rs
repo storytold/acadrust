@@ -498,8 +498,12 @@ pub(super) fn visit(d: &CadDocument, u: &mut HandleUsage) -> Result<()> {
             preview_data: _,
             insert_handles: _,
             base_point: _,
+            xdictionary_handle: _,
         } = v;
         u.protect(v.layout);
+        if let Some(xdictionary) = v.xdictionary_handle {
+            u.protect(xdictionary);
+        }
         u.refs(&v.entity_handles);
         u.refs(&v.insert_handles);
         for (marker, end) in [(v.block_entity_handle, false), (v.block_end_handle, true)] {
@@ -697,6 +701,7 @@ pub(super) fn visit(d: &CadDocument, u: &mut HandleUsage) -> Result<()> {
             sun_handle: _,
             named_ucs_handle: _,
             base_ucs_handle: _,
+            xdictionary_handle: _,
         } = v;
         u.protect(v.xref_handle);
         u.protect(v.background_handle);
@@ -705,6 +710,9 @@ pub(super) fn visit(d: &CadDocument, u: &mut HandleUsage) -> Result<()> {
         u.protect(v.sun_handle);
         u.protect(v.named_ucs_handle);
         u.protect(v.base_ucs_handle);
+        if let Some(xdictionary) = v.xdictionary_handle {
+            u.protect(xdictionary);
+        }
     }
     u.location = AuditLocation::Document;
     d.vports.reservation_fields();

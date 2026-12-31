@@ -3479,3 +3479,56 @@ fn vertex_action_param_survives_dwg_and_dxf_roundtrips() {
         assert_eq!(vertex.single_dependency.class_version, 2);
     }
 }
+
+/// A VIEW or BLOCK_RECORD extension dictionary (its `ACAD_XDICTIONARY`) rides DXF and DWG
+/// alike: registering it after the table record exists sets both the record's field and the
+/// owner map, and keeps the owner/child-key relationship through a round trip.
+#[test]
+fn view_and_block_record_xdictionaries_roundtrip() {
+    use acadrust::objects::ObjectType;
+    use acadrust::tables::{BlockRecord, View};
+    let mut doc = CadDocument::with_version(DxfVersion::AC1032);
+
+    let mut view = View::new("ProbeView");
+    view.handle = doc.allocate_handle();
+    doc.views.add_or_replace(view.clone());
+    let view_handle = view.handle;
+    let view_key = doc.ensure_xrecord(view_handle, "VIEW_XREC");
+    let view_dict = doc.extension_dictionary_handle(view_handle).expect("view xdictionary");
+    assert_eq!(doc.views.get("ProbeView").unwrap().xdictionary_handle, Some(view_dict));
+
+    let mut record = BlockRecord::new("ProbeBlock");
+    record.handle = doc.allocate_handle();
+    doc.block_records.add(record.clone()).expect("add block record");
+    let record_handle = record.handle;
+    let block_key = doc.ensure_xrecord(record_handle, "BLOCK_XREC");
+    let record_dict = doc.extension_dictionary_handle(record_handle).expect("block xdictionary");
+    assert_eq!(doc.block_records.get("ProbeBlock").unwrap().xdictionary_handle, Some(record_dict));
+    assert_ne!(view_dict, record_dict);
+    assert_ne!(view_key, block_key);
+
+    for (label, back) in [("DXF", dxf_roundtrip(doc.clone())), ("DWG", dwg_roundtrip(&doc))] {
+        for (owner, key, name, check_view) in [
+            (view_handle, "VIEW_XREC", "ProbeView", true),
+            (record_handle, "BLOCK_XREC", "ProbeBlock", false),
+        ] {
+            let dict = if check_view {
+                let view = back.views.get(name).unwrap_or_else(|| panic!("{label}: {name} read back"));
+                view.xdictionary_handle.unwrap_or_else(|| panic!("{label}: {name} keeps its xdictionary"))
+            } else {
+                let record = back.block_records.get(name).unwrap_or_else(|| panic!("{label}: {name} read back"));
+                record.xdictionary_handle.unwrap_or_else(|| panic!("{label}: {name} keeps its xdictionary"))
+            };
+            let Some(ObjectType::Dictionary(dictionary)) = back.objects.get(&dict) else {
+                panic!("{label}: dictionary object read back");
+            };
+            assert_eq!(dictionary.owner, owner, "{label}: {name} owns its dictionary");
+            let child = dictionary.get(key).unwrap_or_else(|| panic!("{label}: {name} dictionary has {key}"));
+            let Some(ObjectType::XRecord(xrec)) = back.objects.get(&child) else {
+                panic!("{label}: {key} is an XRecord");
+            };
+            assert_eq!(xrec.owner, dict, "{label}: {key} is owned by {name}'s dictionary");
+        }
+    }
+}
+
