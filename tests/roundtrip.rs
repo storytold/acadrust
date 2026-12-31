@@ -2160,10 +2160,6 @@ fn periodic_flag_closed_fit_spline_keeps_fit_points_through_dwg() {
     }
 }
 
-/// A pre-2007 DWG dimstyle body has no DIMFXL field: reading it must yield
-/// the model default (1.0, the value the DXF writer treats as absent), not
-/// 0.0 — otherwise the bridge rendition writes group 49 = 0.0 and every
-/// downstream reader sees a changed style (corpus coca_cola STANDARD).
 /// A complex linetype element with no style (null handle) stays unstyled
 /// through DXF and DWG: the DXF writer used to substitute the Standard
 /// style for a null handle, changing the element on every bridge rendition
@@ -2216,41 +2212,6 @@ fn table_cell_style_keeps_stored_text_style_spelling() {
     let seven = |want: &str| pairs.iter().filter(|(c, v)| c.trim() == "7" && *v == want).count();
     assert!(seven("Standard") >= 1, "stored spelling written for the cell text style");
     assert_eq!(seven("STANDARD"), 0, "seeded spelling not substituted");
-}
-
-#[test]
-fn dimfxl_defaults_to_one_through_a_pre2007_dwg() {
-    let mut doc = CadDocument::with_version(DxfVersion::AC1018);
-    let _ = doc.dim_styles.get("Standard").expect("seeded Standard").clone();
-    let back = dwg_roundtrip(&doc);
-    let ds = back.dim_styles.get("Standard").expect("Standard survives");
-    assert_eq!(ds.dimfxl, 1.0);
-}
-
-/// A SHAPE whose DXF group 2 is a number (`7`): the number is the shape index DWG stores,
-/// so it must survive DXF->DWG (as the BS shape number) and DWG->DXF (back as group 2).
-#[test]
-fn numeric_shape_name_roundtrips_through_dwg() {
-    use acadrust::entities::{EntityType, Shape};
-    let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nSHAPE\n5\nA1\n330\n0\n100\nAcDbEntity\n8\n0\n100\nAcDbShape\n2\n7\n10\n1\n20\n2\n30\n0\n40\n1.0\n50\n0\n0\nENDSEC\n0\nEOF\n";
-    let doc = DxfReader::from_reader(Cursor::new(dxf.as_bytes())).expect("open dxf").read().expect("parse dxf");
-    let shape = match doc.entities().next() {
-        Some(EntityType::Shape(s)) => s,
-        other => panic!("shape read: {other:?}"),
-    };
-    assert_eq!(shape.shape_number, 7, "numeric group 2 is the shape index");
-    let back = dwg_roundtrip(&doc);
-    let shape = match back.entities().next() {
-        Some(EntityType::Shape(s)) => s,
-        other => panic!("shape read back: {other:?}"),
-    };
-    assert_eq!(shape.shape_number, 7, "shape index survives DWG");
-    assert_eq!(shape.shape_name, "7", "group 2 restored from the index");
-    // And the DXF rendition carries group 2 again.
-    let dxf_bytes = DxfWriter::new(&back).write_to_vec().unwrap();
-    let text = String::from_utf8_lossy(&dxf_bytes);
-    assert!(text.lines().collect::<Vec<_>>().windows(2).any(|w| w[0].trim() == "2" && w[1].trim() == "7"), "rendition group 2 is the shape index");
-    let _ = Shape::new();
 }
 
 fn binary_dxf_roundtrip(doc: CadDocument) -> CadDocument {

@@ -36,25 +36,50 @@ use super::DwgObjectWriter;
 /// record stores fit points with zero tangents instead of the synthesized
 /// ones (corpus cn_tower closed splines).
 pub(crate) fn spline_storage_scenario(e: &Spline, r2013_plus: bool) -> (i32, bool) {
-    fn near(a: f64, b: f64) -> bool {
-        (a - b).abs() <= 1e-9 * (1.0 + a.abs().max(b.abs()))
-    }
-    fn matches(e: &Spline, zero_tangents: bool) -> bool {
+    // Compare relative to the curve's own span, not the absolute coordinates:
+    // a 0.5-unit control edit on a 10-unit curve at x = 1e9 is as much a
+    // different curve as it is near the origin.
+    let lo = e
+        .control_points
+        .iter()
+        .chain(&e.fit_points)
+        .fold([f64::INFINITY; 3], |lo, p| {
+            [lo[0].min(p.x), lo[1].min(p.y), lo[2].min(p.z)]
+        });
+    let hi = e
+        .control_points
+        .iter()
+        .chain(&e.fit_points)
+        .fold([f64::NEG_INFINITY; 3], |hi, p| {
+            [hi[0].max(p.x), hi[1].max(p.y), hi[2].max(p.z)]
+        });
+    let size = (0..3)
+        .map(|i| hi[i] - lo[i])
+        .fold(0.0_f64, f64::max)
+        .max(1e-9);
+    let tol = 1e-9 * size;
+    fn matches(e: &Spline, zero_tangents: bool, r2013_plus: bool, tol: f64) -> bool {
         let mut probe = e.clone();
         probe.control_points = Vec::new();
         if zero_tangents {
             probe.begin_tangent = Vector3::ZERO;
             probe.end_tangent = Vector3::ZERO;
         }
+        // Pre-R2013 closed fit-point records repeat the first point at the
+        // end (the fit body has no closed bit): compare against the control
+        // points the writer's fit list re-derives, not the un-repeated list.
+        if !r2013_plus && e.flags.closed && e.fit_points.len() >= 3 && e.fit_points.first() != e.fit_points.last() {
+            probe.fit_points.push(e.fit_points[0]);
+        }
+        let near = |a: f64, b: f64| (a - b).abs() <= tol;
         match probe.interpolate_fit_cubic() {
             Some(d) => {
                 d.points.len() == e.control_points.len()
-                    && d.knots.len() == e.knots.len()
+                    && (!r2013_plus || (d.knots.len() == e.knots.len() && d.knots.iter().zip(&e.knots).all(|(p, q)| near(*p, *q))))
                     && d.points
                         .iter()
                         .zip(&e.control_points)
                         .all(|(p, q)| near(p.x, q.x) && near(p.y, q.y) && near(p.z, q.z))
-                    && d.knots.iter().zip(&e.knots).all(|(p, q)| near(*p, *q))
             }
             None => false,
         }
@@ -79,13 +104,70 @@ pub(crate) fn spline_storage_scenario(e: &Spline, r2013_plus: bool) -> (i32, boo
     if e.fit_points.is_empty() || e.flags.rational || !e.weights.is_empty() {
         return (1, false);
     }
-    if matches(e, false) {
+    if matches(e, false, r2013_plus, tol) {
         return (2, false);
     }
-    if matches(e, true) {
+    // Zeroing authored tangents is a closed-seam workaround only; an open
+    // spline must keep its tangents by storing control points instead.
+    if e.flags.closed && matches(e, true, r2013_plus, tol) {
         return (2, true);
     }
     (1, false)
+}
+
+#[cfg(test)]
+mod spline_storage_scenario_tests {
+    use super::*;
+
+    fn fit_with_zero_tangents(points: &[Vector3]) -> Spline {
+        let mut probe = Spline::new();
+        probe.degree = 3;
+        probe.fit_points = points.to_vec();
+        let derived = probe.interpolate_fit_cubic().expect("fit interpolation");
+        let mut e = probe;
+        e.control_points = derived.points;
+        e.knots = derived.knots;
+        e
+    }
+
+    #[test]
+    fn open_spline_does_not_zero_authored_tangents() {
+        let points = [
+            Vector3::new(0.0, 0.0, 0.0),
+            Vector3::new(3.0, 5.0, 0.0),
+            Vector3::new(7.0, 2.0, 0.0),
+            Vector3::new(10.0, 0.0, 0.0),
+        ];
+        let mut e = fit_with_zero_tangents(&points);
+        e.begin_tangent = Vector3::new(1.0, 0.0, 0.0);
+        e.end_tangent = Vector3::new(0.0, 1.0, 0.0);
+        assert_eq!(spline_storage_scenario(&e, false), (1, false), "open spline keeps authored tangents");
+        e.flags.closed = true;
+        assert_eq!(spline_storage_scenario(&e, true), (2, true), "closed seam may zero tangents");
+        // Pre-R2013 closed records repeat the first fit point themselves; the
+        // same zero-tangent match applies against that written fit list.
+        let mut repeated = e.clone();
+        repeated.fit_points.push(repeated.fit_points[0]);
+        repeated.control_points = fit_with_zero_tangents(&repeated.fit_points).control_points;
+        repeated.knots = fit_with_zero_tangents(&repeated.fit_points).knots;
+        repeated.begin_tangent = Vector3::new(1.0, 0.0, 0.0);
+        repeated.end_tangent = Vector3::new(0.0, 1.0, 0.0);
+        assert_eq!(spline_storage_scenario(&repeated, false), (2, true), "pre-R2013 repeated closed fit list may zero tangents");
+    }
+
+    #[test]
+    fn far_from_origin_a_small_control_edit_is_not_a_fit_match() {
+        let shift = Vector3::new(1e9, 0.0, 0.0);
+        let points = [
+            Vector3::new(0.0, 0.0, 0.0) + shift,
+            Vector3::new(3.0, 5.0, 0.0) + shift,
+            Vector3::new(7.0, 2.0, 0.0) + shift,
+            Vector3::new(10.0, 0.0, 0.0) + shift,
+        ];
+        let mut e = fit_with_zero_tangents(&points);
+        e.control_points[1].x += 0.5;
+        assert_eq!(spline_storage_scenario(&e, false), (1, false), "0.5-unit edit on a 10-unit curve is a different curve");
+    }
 }
 
 /// Largest block AutoCAD writes in a version 1 (SAT) ACIS body.
