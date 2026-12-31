@@ -8796,7 +8796,10 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
             .text_style_handle
             .and_then(|handle| document.text_styles.iter().find(|s| s.handle == handle));
         let text_style = match looked_up {
-            Some(found) if style.text_style_name.eq_ignore_ascii_case(&found.name) => {
+            Some(found)
+                if crate::tables::normalize_name(&style.text_style_name)
+                    == crate::tables::normalize_name(&found.name) =>
+            {
                 style.text_style_name.as_str()
             }
             Some(found) => found.name.as_str(),

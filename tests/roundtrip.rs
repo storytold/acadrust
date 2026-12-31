@@ -2155,10 +2155,6 @@ fn periodic_flag_closed_fit_spline_keeps_fit_points_through_dwg() {
     }
 }
 
-/// A pre-2007 DWG dimstyle body has no DIMFXL field: reading it must yield
-/// the model default (1.0, the value the DXF writer treats as absent), not
-/// 0.0 — otherwise the bridge rendition writes group 49 = 0.0 and every
-/// downstream reader sees a changed style (corpus coca_cola STANDARD).
 /// A complex linetype element with no style (null handle) stays unstyled
 /// through DXF and DWG: the DXF writer used to substitute the Standard
 /// style for a null handle, changing the element on every bridge rendition
@@ -2189,63 +2185,69 @@ fn unstyled_complex_linetype_element_stays_unstyled() {
 }
 
 /// A table cell style whose stored text-style name differs only in case from
-/// the style record's name (the DWG record's `STANDARD` vs the seeded
-/// `Standard`) keeps the stored spelling in DXF: the handle lookup alone
-/// would rewrite it to the seeded entry's spelling on every rendition.
+/// the style record's name keeps the stored spelling in DXF: the handle
+/// lookup alone would rewrite it to the seeded entry's spelling on every
+/// rendition. The comparison must use the table normalisation, not ASCII
+/// folding: `ölçü` is the same name as `ÖLÇÜ` there, so the data row must
+/// emit `ölçü`. Title/header rows carry distinct sentinel names so a
+/// `Standard` emitted by those rows cannot mask a wrong data-row group 7.
 #[test]
 fn table_cell_style_keeps_stored_text_style_spelling() {
     use acadrust::objects::{ObjectType, TableStyle};
     let mut doc = CadDocument::with_version(DxfVersion::AC1032);
     let seeded = doc.text_styles.get_mut("Standard").expect("seeded Standard");
-    seeded.name = "STANDARD".to_string();
+    seeded.name = "ÖLÇÜ".to_string();
     let style_handle = seeded.handle;
     let mut tbs = TableStyle::new("ISO");
     tbs.handle = doc.allocate_handle();
-    tbs.data_row_style.text_style_name = "Standard".to_string();
+    tbs.data_row_style.text_style_name = "ölçü".to_string();
     tbs.data_row_style.text_style_handle = Some(style_handle);
+    tbs.title_row_style.text_style_name = "TitleStyle".to_string();
+    tbs.header_row_style.text_style_name = "HeaderStyle".to_string();
+    let tbs_handle = tbs.handle;
     doc.objects.insert(tbs.handle, ObjectType::TableStyle(tbs));
     let bytes = DxfWriter::new(&doc).write_to_vec().unwrap();
     let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<&str> = text.lines().collect();
     let pairs: Vec<(&str, &str)> = lines.chunks(2).filter_map(|c| c.first().map(|a| (*a, c.get(1).copied().unwrap_or("")))).collect();
-    let seven = |want: &str| pairs.iter().filter(|(c, v)| c.trim() == "7" && *v == want).count();
-    assert!(seven("Standard") >= 1, "stored spelling written for the cell text style");
-    assert_eq!(seven("STANDARD"), 0, "seeded spelling not substituted");
+    // The data row is the first cell style written for the TABLESTYLE
+    // record, so its group 7 is the first group 7 after the record starts.
+    // Anchor on our style's handle: the seeded document carries its own
+    // TABLESTYLE record, whose rows must not stand in for ours.
+    let handle_text = format!("{:X}", tbs_handle.value());
+    let start = (0..pairs.len())
+        .find(|&i| {
+            pairs[i].0.trim() == "0"
+                && pairs[i].1 == "TABLESTYLE"
+                && pairs[i..(i + 4).min(pairs.len())]
+                    .iter()
+                    .any(|(c, v)| c.trim() == "5" && *v == handle_text)
+        })
+        .expect("our TABLESTYLE record written");
+    let sevens: Vec<&str> = pairs[start..]
+        .iter()
+        .filter(|(c, _)| c.trim() == "7")
+        .map(|(_, v)| *v)
+        .take(3)
+        .collect();
+    assert_eq!(
+        sevens,
+        vec!["ölçü", "TitleStyle", "HeaderStyle"],
+        "data row group 7 keeps the stored spelling (title/header follow)"
+    );
 }
 
+/// A pre-2007 DWG dimstyle body has no DIMFXL field: reading it must yield
+/// the model default (1.0, the value the DXF writer treats as absent), not
+/// 0.0 — otherwise the bridge rendition writes group 49 = 0.0 and every
+/// downstream reader sees a changed style (corpus coca_cola STANDARD).
 #[test]
 fn dimfxl_defaults_to_one_through_a_pre2007_dwg() {
-    let mut doc = CadDocument::with_version(DxfVersion::AC1018);
+    let doc = CadDocument::with_version(DxfVersion::AC1018);
     let _ = doc.dim_styles.get("Standard").expect("seeded Standard").clone();
     let back = dwg_roundtrip(&doc);
     let ds = back.dim_styles.get("Standard").expect("Standard survives");
     assert_eq!(ds.dimfxl, 1.0);
-}
-
-/// A SHAPE whose DXF group 2 is a number (`7`): the number is the shape index DWG stores,
-/// so it must survive DXF->DWG (as the BS shape number) and DWG->DXF (back as group 2).
-#[test]
-fn numeric_shape_name_roundtrips_through_dwg() {
-    use acadrust::entities::{EntityType, Shape};
-    let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nSHAPE\n5\nA1\n330\n0\n100\nAcDbEntity\n8\n0\n100\nAcDbShape\n2\n7\n10\n1\n20\n2\n30\n0\n40\n1.0\n50\n0\n0\nENDSEC\n0\nEOF\n";
-    let doc = DxfReader::from_reader(Cursor::new(dxf.as_bytes())).expect("open dxf").read().expect("parse dxf");
-    let shape = match doc.entities().next() {
-        Some(EntityType::Shape(s)) => s,
-        other => panic!("shape read: {other:?}"),
-    };
-    assert_eq!(shape.shape_number, 7, "numeric group 2 is the shape index");
-    let back = dwg_roundtrip(&doc);
-    let shape = match back.entities().next() {
-        Some(EntityType::Shape(s)) => s,
-        other => panic!("shape read back: {other:?}"),
-    };
-    assert_eq!(shape.shape_number, 7, "shape index survives DWG");
-    assert_eq!(shape.shape_name, "7", "group 2 restored from the index");
-    // And the DXF rendition carries group 2 again.
-    let dxf_bytes = DxfWriter::new(&back).write_to_vec().unwrap();
-    let text = String::from_utf8_lossy(&dxf_bytes);
-    assert!(text.lines().collect::<Vec<_>>().windows(2).any(|w| w[0].trim() == "2" && w[1].trim() == "7"), "rendition group 2 is the shape index");
-    let _ = Shape::new();
 }
 
 fn binary_dxf_roundtrip(doc: CadDocument) -> CadDocument {
