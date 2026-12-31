@@ -101,6 +101,14 @@ fn table_geometry(table: &Table) -> TableGeometry {
     }
 }
 
+/// Whether any table entity carries its own roundtrip record, so the root
+/// recompose record must list it.
+pub(crate) fn has_table_entity_roundtrip(document: &CadDocument) -> bool {
+    table_handles(document)
+        .into_iter()
+        .any(|table| roundtrip_record(document, table).is_some())
+}
+
 fn table_handles(document: &CadDocument) -> Vec<Handle> {
     document
         .entities()
@@ -166,10 +174,14 @@ pub(crate) fn prepare_table_recompose_data(document: &mut std::borrow::Cow<'_, C
         // No style or table needs recomposing, but an existing record whose
         // entries still resolve is AutoCAD's own and is kept as written;
         // only a record naming objects that are gone is dropped.
+        // A 330 may name a table style (in `objects`) or a TABLE entity
+        // (in the entity index, not `objects`).
         let still_resolves = existing.is_some_and(|record| {
             matches!(document.objects.get(&record), Some(ObjectType::XRecord(rec))
                 if rec.entries.iter().all(|entry| entry.code != 330
-                    || entry.value.as_handle().is_none_or(|h| document.objects.contains_key(&h))))
+                    || entry.value.as_handle().is_none_or(|h| {
+                        document.objects.contains_key(&h) || document.get_entity(h).is_some()
+                    })))
         });
         if still_resolves {
             return;
@@ -503,5 +515,51 @@ pub(crate) fn prepare_table_entity_roundtrip(document: &mut std::borrow::Cow<'_,
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Vector3;
+
+    #[test]
+    fn recompose_record_naming_a_table_is_kept_when_no_targets() {
+        // A live TABLE sits in the entity index, not in `objects`; a root
+        // recompose record naming it (and no rediscovered target) must be
+        // kept, not pruned as naming a gone object.
+        let mut doc = CadDocument::new();
+        let table = Table::new(Vector3::ZERO, 1, 1);
+        let table_handle = doc
+            .add_entity(EntityType::Table(Box::new(table)))
+            .unwrap();
+        assert!(
+            !doc.objects.contains_key(&table_handle),
+            "table lives in the entity index, not objects"
+        );
+        assert!(doc.get_entity(table_handle).is_some());
+        let root = doc.header.named_objects_dict_handle;
+        let mut record = XRecord::named(RECOMPOSE_KEY);
+        record.handle = doc.allocate_handle();
+        record.owner = root;
+        record.reactors = vec![root];
+        record.add_entry(XRecordEntry::int32(90, 1));
+        record.add_entry(XRecordEntry::handle(330, table_handle));
+        let record_handle = record.handle;
+        doc.objects.insert(record_handle, ObjectType::XRecord(record));
+        doc.named_objects_dictionary_mut()
+            .unwrap()
+            .add_entry(RECOMPOSE_KEY, record_handle);
+
+        let mut prepared = std::borrow::Cow::Owned(doc);
+        prepare_table_recompose_data(&mut prepared);
+
+        assert!(
+            prepared
+                .named_objects_dictionary()
+                .is_some_and(|dictionary| dictionary.get(RECOMPOSE_KEY) == Some(record_handle)),
+            "recompose record naming a live table kept in the root dictionary"
+        );
+        assert!(prepared.objects.contains_key(&record_handle));
     }
 }

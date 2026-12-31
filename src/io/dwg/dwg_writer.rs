@@ -118,19 +118,21 @@ impl DwgWriter {
             // class whatever the version; the verbatim table only gains
             // entries at its end, so the numbers it carries stay valid.
             add_missing_classes(&mut owned);
-            // The root dictionary's recompose record lists the table styles and
-            // tables whose R2010+ data lives in their roundtrip records, as the DXF
-            // writer prepares it; without it a DWG reader rebuilds those tables
-            // from their legacy forms only.
-            {
-                let mut prepared = std::borrow::Cow::Owned(owned);
-                crate::objects::prepare_table_recompose_data(&mut prepared);
-                owned = prepared.into_owned();
-            }
             if owned.version < DxfVersion::AC1027 {
                 prepare_legacy_document(&mut owned);
                 crate::objects::store_table_style_roundtrip(&mut owned);
                 crate::objects::store_visual_style_roundtrip(&mut owned);
+            }
+            // The root dictionary's recompose record lists the table styles and
+            // tables whose R2010+ data lives in their roundtrip records, as the DXF
+            // writer prepares it; without it a DWG reader rebuilds those tables
+            // from their legacy forms only. Computed after the legacy pass
+            // above, which can create a style's first cell style map (and can
+            // remove styles altogether for the oldest versions).
+            {
+                let mut prepared = std::borrow::Cow::Owned(owned);
+                crate::objects::prepare_table_recompose_data(&mut prepared);
+                owned = prepared.into_owned();
             }
             &owned
         } else {
@@ -1349,8 +1351,9 @@ fn has_missing_classes(document: &CadDocument) -> bool {
 }
 
 /// Whether `prepare_table_recompose_data` would change anything: the root
-/// dictionary already holds a recompose record, or a table style carries a
-/// cell style map (which the recompose record must list).
+/// dictionary already holds a recompose record, a table style carries a
+/// cell style map, or a table carries its own roundtrip record (all of
+/// which the recompose record must list).
 fn has_recompose_targets(document: &CadDocument) -> bool {
     if document
         .named_objects_dictionary()
@@ -1359,16 +1362,17 @@ fn has_recompose_targets(document: &CadDocument) -> bool {
     {
         return true;
     }
-    document.objects.iter().any(|(handle, object)| {
-        matches!(object, crate::objects::ObjectType::TableStyle(_))
-            && document
-                .extension_dictionary_handle(*handle)
-                .and_then(|dictionary| match document.objects.get(&dictionary) {
-                    Some(crate::objects::ObjectType::Dictionary(entries)) => entries.get("ACAD_ROUNDTRIP_2008_TABLESTYLE_CELLSTYLEMAP"),
-                    _ => None,
-                })
-                .is_some()
-    })
+    crate::objects::has_table_entity_roundtrip(document)
+        || document.objects.iter().any(|(handle, object)| {
+            matches!(object, crate::objects::ObjectType::TableStyle(_))
+                && document
+                    .extension_dictionary_handle(*handle)
+                    .and_then(|dictionary| match document.objects.get(&dictionary) {
+                        Some(crate::objects::ObjectType::Dictionary(entries)) => entries.get("ACAD_ROUNDTRIP_2008_TABLESTYLE_CELLSTYLEMAP"),
+                        _ => None,
+                    })
+                    .is_some()
+        })
 }
 
 /// Declare the class of every entity and object whose source file never used
@@ -3250,6 +3254,76 @@ mod tests {
         assert!(
             entries.iter().any(|e| e.code == 330 && e.value.as_handle() == Some(style_back)),
             "recompose entry still names the style: {entries:?}"
+        );
+    }
+
+    #[test]
+    fn has_recompose_targets_recognizes_a_table_roundtrip_record() {
+        use crate::entities::{EntityType, Table};
+        use crate::types::Vector3;
+        let mut doc = CadDocument::new();
+        doc.version = DxfVersion::AC1032;
+        let table_handle = doc
+            .add_entity(EntityType::Table(Box::new(Table::new(
+                Vector3::ZERO,
+                1,
+                1,
+            ))))
+            .unwrap();
+        assert!(!has_recompose_targets(&doc));
+        doc.ensure_xrecord(table_handle, "ACAD_XREC_ROUNDTRIP");
+        assert!(
+            has_recompose_targets(&doc),
+            "a table with its own roundtrip record needs the root recompose record"
+        );
+    }
+
+    #[test]
+    fn legacy_dwg_write_lists_style_whose_cell_map_is_created_in_preparation() {
+        use crate::objects::{NamedTableCellStyle, ObjectType, TableStyle};
+        // Pre-AC1024: the legacy pass creates the style's first cell style
+        // map. The root recompose list must be computed after that, or it
+        // omits the style (or is never created).
+        let mut doc = CadDocument::new();
+        doc.version = DxfVersion::AC1021;
+        let mut style = TableStyle::new("TSLEGACY");
+        style.handle = Handle::from(0x1000u64);
+        let style_handle = style.handle;
+        let mut custom = NamedTableCellStyle::default();
+        custom.id = 101;
+        custom.name = "Custom".into();
+        style.modern_overrides.push((101, custom));
+        doc.objects.insert(style_handle, ObjectType::TableStyle(style));
+        let table_dict = doc
+            .named_objects_dictionary()
+            .and_then(|d| d.get("ACAD_TABLESTYLE"))
+            .expect("table style dictionary");
+        if let Some(ObjectType::Dictionary(dict)) = doc.objects.get_mut(&table_dict) {
+            dict.add_entry("TSLEGACY", style_handle);
+        }
+        let dwg = DwgWriter::write_to_vec(&doc).unwrap();
+        let back = crate::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+        let recompose = back
+            .named_objects_dictionary()
+            .and_then(|d| d.get("ACDB_RECOMPOSE_DATA"))
+            .expect("recompose record written for the first-created cell style map");
+        let style_back = back
+            .objects
+            .iter()
+            .find_map(|(h, o)| match o {
+                ObjectType::TableStyle(s) if s.name == "TSLEGACY" => Some(*h),
+                _ => None,
+            })
+            .expect("style read back");
+        let entries = match back.objects.get(&recompose) {
+            Some(ObjectType::XRecord(r)) => r.entries.clone(),
+            other => panic!("recompose is an XRecord: {other:?}"),
+        };
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.code == 330 && e.value.as_handle() == Some(style_back)),
+            "recompose entry names the style: {entries:?}"
         );
     }
 
