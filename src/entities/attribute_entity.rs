@@ -81,6 +81,11 @@ pub struct AttributeEntity {
     pub attdef_handle: Handle,
     /// Lock position in block
     pub lock_position: bool,
+    /// Stored first-line tag of a pre-2018 split multiline ATTRIB, preserved
+    /// when `tag` is restored to the real tag from `ACAD_MLATT` on open so a
+    /// second save writes the same `<TAG>_001` tag instead of drifting.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub stored_first_tag: Option<String>,
 }
 
 impl AttributeEntity {
@@ -110,6 +115,7 @@ impl AttributeEntity {
             embedded_mtext: None,
             attdef_handle: Handle::NULL,
             lock_position: false,
+            stored_first_tag: None,
         }
     }
 
@@ -164,6 +170,7 @@ impl AttributeEntity {
             embedded_mtext,
             attdef_handle: attdef.common.handle,
             lock_position: attdef.lock_position,
+            stored_first_tag: None,
         }
     }
 

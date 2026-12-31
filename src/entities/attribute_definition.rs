@@ -235,6 +235,10 @@ pub struct AttributeDefinition {
     pub embedded_mtext: Option<Box<crate::entities::MText>>,
     /// Lock position in block
     pub lock_position: bool,
+    /// Stored first-line tag of a pre-2018 split multiline ATTDEF, preserved
+    /// when `tag` is restored to the real tag from `ACAD_MLATT` on open.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub stored_first_tag: Option<String>,
 }
 
 impl AttributeDefinition {
@@ -264,6 +268,7 @@ impl AttributeDefinition {
             line_count: 1,
             embedded_mtext: None,
             lock_position: false,
+            stored_first_tag: None,
         }
     }
 

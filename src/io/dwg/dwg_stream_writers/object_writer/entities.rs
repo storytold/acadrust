@@ -1464,8 +1464,9 @@ impl<'a> DwgObjectWriter<'a> {
             }
         }
 
-        // Tag, field length, flags
-        self.writer.write_variable_text(&att.tag);
+        // Tag, field length, flags: keep the stored first-line tag of a split
+        // multiline ATTRIB when the public tag was restored from ACAD_MLATT.
+        self.writer.write_variable_text(att.stored_first_tag.as_deref().unwrap_or(&att.tag));
         self.writer.write_bit_short(att.field_length);
         let flag_byte = att.flags.to_bits();
         self.writer.write_byte(flag_byte as u8);
@@ -4974,7 +4975,7 @@ impl<'a> DwgObjectWriter<'a> {
         }
 
         // Tag, field length, flags
-        self.writer.write_variable_text(&e.tag);
+        self.writer.write_variable_text(e.stored_first_tag.as_deref().unwrap_or(&e.tag));
         self.writer.write_bit_short(e.field_length);
         let flag_byte = e.flags.to_bits();
         self.writer.write_byte(flag_byte as u8);
@@ -5054,7 +5055,7 @@ impl<'a> DwgObjectWriter<'a> {
         }
 
         // Tag, field length, flags
-        self.writer.write_variable_text(&e.tag);
+        self.writer.write_variable_text(e.stored_first_tag.as_deref().unwrap_or(&e.tag));
         self.writer.write_bit_short(e.field_length);
         let flag_byte = e.flags.to_bits();
         self.writer.write_byte(flag_byte as u8);
