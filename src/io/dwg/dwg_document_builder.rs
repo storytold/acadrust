@@ -4459,6 +4459,10 @@ impl DwgDocumentBuilder {
                     e.oblique_angle = data.oblique_angle;
                     e.thickness = data.thickness;
                     e.shape_number = data.shape_number as i32;
+                    // DWG stores only the index; DXF group 2 is its decimal spelling.
+                    if e.shape_number != 0 {
+                        e.shape_name = e.shape_number.to_string();
+                    }
                     e.normal = data.normal;
                     e.style_handle = Some(Handle::from(data.style_handle));
                     let _ = document.add_entity(EntityType::Shape(e));

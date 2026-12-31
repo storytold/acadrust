@@ -162,13 +162,15 @@ impl<W: Write> DxfStreamWriter for DxfTextWriter<W> {
         // A literal caret is written as "^ ": a bare "^x" is read as a control
         // character (`\AcExpr (2^3)` would lose its operator). A caret already
         // followed by a space is escaped (the SAT cipher writes it that way).
+        // The control codes ^I (tab), ^J (line break) and ^M (carriage return)
+        // are legitimate text content (MTEXT tabs): they pass through unescaped.
         let caret;
         let value = if value.contains('^') {
             let mut escaped = String::with_capacity(value.len() + 4);
             let mut chars = value.chars().peekable();
             while let Some(c) = chars.next() {
                 escaped.push(c);
-                if c == '^' && chars.peek() != Some(&' ') {
+                if c == '^' && !matches!(chars.peek(), Some(&' ') | Some(&'I') | Some(&'J') | Some(&'M')) {
                     escaped.push(' ');
                 }
             }

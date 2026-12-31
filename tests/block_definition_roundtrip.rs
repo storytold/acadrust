@@ -31,6 +31,85 @@ fn door(description: &str) -> CadDocument {
 }
 
 #[test]
+fn block_units_from_designcenter_xdata_survive_pre2007_dxf_and_dwg() {
+    // Before R2007 a block record's insertion units travel in the ACAD
+    // `DesignCenter Data` xdata list {1070 1, 1070 <units>}. The DXF reader
+    // must decode them into the units field (as the DWG reader does): left
+    // unread, both writers regenerate the list from a zero units field and
+    // the second 1070 silently becomes 0 (corpus toh_CIV-05095 block
+    // records: {1, 1} -> {1, 0}).
+    let mut doc = CadDocument::with_version(DxfVersion::AC1018);
+    let mut record = BlockRecord::new("Millimetres");
+    record.handle = doc.allocate_handle();
+    record.block_entity_handle = doc.allocate_handle();
+    record.block_end_handle = doc.allocate_handle();
+    record.units = 4;
+    doc.block_records.add(record).unwrap();
+
+    let from_dxf = dxf_roundtrip(&doc);
+    assert_eq!(
+        from_dxf.block_records.get("Millimetres").expect("record").units,
+        4,
+        "units decoded from DesignCenter xdata on DXF read"
+    );
+    let dwg_bytes = DwgWriter::write_to_vec(&from_dxf).expect("DWG write");
+    let from_dwg = DwgReader::from_stream(Cursor::new(dwg_bytes))
+        .read()
+        .expect("DWG read");
+    assert_eq!(
+        from_dwg.block_records.get("Millimetres").expect("record").units,
+        4,
+        "units survive the DWG leg too"
+    );
+
+    // A writer that emits a zero group 70 alongside the xdata (as CADCraft's
+    // DXF writer did) must not suppress the decode either.
+    let text = String::from_utf8(DxfWriter::new(&doc).write_to_vec().unwrap()).unwrap();
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    let name_at = lines.iter().position(|l| l.trim() == "Millimetres").expect("record name");
+    let xdata_at = lines[name_at..]
+        .iter()
+        .position(|l| l.trim() == "1001")
+        .map(|i| name_at + i)
+        .expect("DesignCenter xdata");
+    lines.insert(xdata_at, "0");
+    lines.insert(xdata_at, "70");
+    let doctored = lines.join("\n");
+    let from_doctored = DxfReader::from_reader(Cursor::new(doctored.into_bytes()))
+        .expect("DXF reader init")
+        .read()
+        .expect("DXF read");
+    assert_eq!(
+        from_doctored.block_records.get("Millimetres").expect("record").units,
+        4,
+        "a zero group 70 does not suppress the DesignCenter units"
+    );
+
+    // An unrelated application's xdata after the DesignCenter list must not
+    // discard the completed list: every 1001 starts a new application, and
+    // clearing the in-progress list on the next 1001 lost the units (the
+    // record then read back unitless with group 70 = 0).
+    let label_at = lines
+        .iter()
+        .position(|l| l.trim() == "DesignCenter Data")
+        .expect("DesignCenter label");
+    // Insert after the list's `1002 }` closer, not between its values.
+    let closer = (label_at + 1..lines.len())
+        .find(|&i| lines[i].trim() == "1002" && lines.get(i + 1).is_some_and(|v| v.trim() == "}"))
+        .expect("DesignCenter list closer");
+    lines.splice(closer + 2..closer + 2, ["1001", "OTHERAPP", "1000", "note"]);
+    let from_followed = DxfReader::from_reader(Cursor::new(lines.join("\n").into_bytes()))
+        .expect("DXF reader init")
+        .read()
+        .expect("DXF read");
+    assert_eq!(
+        from_followed.block_records.get("Millimetres").expect("record").units,
+        4,
+        "units survive unrelated xdata following the DesignCenter list"
+    );
+}
+
+#[test]
 fn block_description_survives_a_dxf_roundtrip() {
     let doc = door("Entrance door");
     let text = String::from_utf8(DxfWriter::new(&doc).write_to_vec().unwrap()).unwrap();

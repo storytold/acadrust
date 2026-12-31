@@ -17,6 +17,39 @@ const VERSIONS: [DxfVersion; 4] = [
     DxfVersion::AC1032,
 ];
 
+/// Caret codes in MTEXT text (`^I` tab) survive DXF and DWG saves: the DXF string writer
+/// escapes literal carets as `^ `, and must not mangle a caret that opens a control code.
+#[test]
+fn mtext_caret_codes_survive_dxf_and_dwg() {
+    use acadrust::{DxfReader, DxfWriter};
+    let mut doc = CadDocument::with_version(DxfVersion::AC1032);
+    let mut mtext = MText::new();
+    mtext.value = "a^Ib\\P2^3".into();
+    mtext.insertion_point = Vector3::new(0.0, 100.0, 0.0);
+    mtext.height = 2.5;
+    let handle = doc.add_entity(EntityType::MText(Box::new(mtext))).unwrap();
+
+    let dxf = DxfWriter::new(&doc).write_to_vec().unwrap();
+    let text = String::from_utf8_lossy(&dxf);
+    assert!(text.contains("a^Ib"), "DXF keeps the tab code unescaped: {}", text.lines().find(|l| l.contains("a^")).unwrap_or("<none>"));
+    assert!(text.contains("2^ 3"), "DXF escapes a literal caret: {}", text.lines().find(|l| l.contains("2^")).unwrap_or("<none>"));
+    let back = DxfReader::from_reader(Cursor::new(dxf)).expect("open dxf").read().expect("parse dxf");
+    let value = match back.get_entity(handle) {
+        Some(EntityType::MText(m)) => m.value.clone(),
+        other => panic!("DXF: MTEXT lost, read {other:?}"),
+    };
+    // The DXF reader decodes ^I to a real tab and ^  back to a literal caret.
+    assert_eq!(value, "a\tb\\P2^3", "DXF round trip keeps tab and literal caret");
+
+    let dwg = DwgWriter::write_to_vec(&doc).unwrap();
+    let back = DwgReader::from_stream(Cursor::new(dwg)).read().unwrap();
+    let value = match back.get_entity(handle) {
+        Some(EntityType::MText(m)) => m.value.clone(),
+        other => panic!("DWG: MTEXT lost, read {other:?}"),
+    };
+    assert_eq!(value, "a^Ib\\P2^3", "DWG round trip keeps caret codes verbatim");
+}
+
 fn columns_after_dwg_save(version: DxfVersion, columns: &MTextColumnData) -> MTextColumnData {
     let mut doc = CadDocument::with_version(version);
     let mut mtext = MText::new();
