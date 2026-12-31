@@ -959,32 +959,14 @@ impl Default for DimensionLargeRadial {
     }
 }
 
-/// Whether `record` is an `ACAD` `DSTYLE` list (the override carrier).
-pub(crate) fn is_dstyle_record(record: &ExtendedDataRecord) -> bool {
-    record.application_name.eq_ignore_ascii_case("ACAD")
-        && matches!(record.values.first(), Some(XDataValue::String(s)) if s == "DSTYLE")
-}
-
-/// Remove the `DSTYLE { … }` list from an `ACAD` extended-data record, keeping
-/// any neighboring values the same record carries after the closing brace.
-/// An `ACAD` record left with no values is removed entirely.
-pub(crate) fn remove_dstyle_from_extended_data(xdata: &mut ExtendedData) {
-    let Some(at) = xdata
-        .records_mut()
-        .iter()
-        .position(|record| record.application_name.eq_ignore_ascii_case("ACAD") && is_dstyle_record(record))
-    else {
-        return;
-    };
-    let record = &mut xdata.records_mut()[at];
-    let start = record
-        .values
-        .iter()
-        .position(|value| matches!(value, XDataValue::String(s) if s == "DSTYLE"))
-        .unwrap_or(0);
+/// The `start..end` span of the `DSTYLE { … }` sublist inside an `ACAD` record,
+/// when present. Other values in the same record are left untouched.
+fn dstyle_span(values: &[XDataValue]) -> Option<(usize, usize)> {
+    let start = values
+        .windows(2)
+        .position(|w| matches!(w[0], XDataValue::String(ref s) if s == "DSTYLE") && matches!(w[1], XDataValue::ControlString(ref s) if s == "{"))?;
     let mut depth = 0i32;
-    let end = record
-        .values
+    let end = values
         .iter()
         .enumerate()
         .skip(start + 1)
@@ -1000,60 +982,56 @@ pub(crate) fn remove_dstyle_from_extended_data(xdata: &mut ExtendedData) {
                 }
             }
             None
-        });
-    match end {
-        Some(end) => {
-            record.values.drain(start..end);
-            if record.values.is_empty() {
-                xdata.records_mut().remove(at);
-            }
-        }
-        None => {
-            xdata.records_mut().remove(at);
-        }
+        })?;
+    Some((start, end))
+}
+
+/// Whether `record` is an `ACAD` `DSTYLE` list (the override carrier), possibly
+/// among other values the same application owns.
+pub(crate) fn is_dstyle_record(record: &ExtendedDataRecord) -> bool {
+    record.application_name.eq_ignore_ascii_case("ACAD") && dstyle_span(&record.values).is_some()
+}
+
+/// Remove just the `DSTYLE { … }` list from an `ACAD` extended-data record,
+/// keeping any neighboring values before or after it.
+/// An `ACAD` record left with no values is removed entirely.
+pub(crate) fn remove_dstyle_from_extended_data(xdata: &mut ExtendedData) {
+    let Some(at) = xdata
+        .records_mut()
+        .iter()
+        .position(|record| record.application_name.eq_ignore_ascii_case("ACAD") && is_dstyle_record(record))
+    else {
+        return;
+    };
+    let record = &mut xdata.records_mut()[at];
+    let Some((start, end)) = dstyle_span(&record.values) else {
+        return;
+    };
+    record.values.drain(start..end);
+    if record.values.is_empty() {
+        xdata.records_mut().remove(at);
     }
 }
 
-/// Parse a `DSTYLE` record's values into overrides. Returns `None` when the
-/// list is not exactly `DSTYLE { (code value)* }` — callers then leave the
-/// record untouched in the extended data.
+/// Parse the `DSTYLE { (code value)* }` sublist of a record into overrides.
+/// Neighboring ACAD values around the sublist are ignored here and kept by the
+/// callers that replace or remove only the span.
 pub(crate) fn overrides_from_dstyle_record(
     record: &ExtendedDataRecord,
 ) -> Option<Vec<DimensionOverride>> {
     if !is_dstyle_record(record) {
         return None;
     }
-    let mut values = record.values.iter();
-    let _ = values.next(); // "DSTYLE"
-    match values.next() {
-        Some(XDataValue::ControlString(s)) if s == "{" => {}
-        _ => return None,
-    }
+    let (start, end) = dstyle_span(&record.values)?;
+    let mut values = record.values[start + 2..end - 1].iter();
     let mut overrides = Vec::new();
-    loop {
-        match values.next() {
-            Some(XDataValue::ControlString(s)) if s == "}" => break,
-            Some(XDataValue::Integer16(code)) => {
-                let value = override_value_from_xdata(values.next()?)?;
-                overrides.push(DimensionOverride {
-                    code: *code,
-                    value,
-                });
-            }
-            Some(XDataValue::Integer32(code)) => {
-                let value = override_value_from_xdata(values.next()?)?;
-                overrides.push(DimensionOverride {
-                    code: i16::try_from(*code).ok()?,
-                    value,
-                });
-            }
+    while let Some(code) = values.next() {
+        let code = match code {
+            XDataValue::Integer16(code) => *code,
+            XDataValue::Integer32(code) => i16::try_from(*code).ok()?,
             _ => return None,
-        }
-    }
-    // Anything after the closing brace means this record carries more than
-    // the override list; keep it verbatim instead of guessing.
-    if values.next().is_some() {
-        return None;
+        };
+        overrides.push(DimensionOverride { code, value: override_value_from_xdata(values.next()?)? });
     }
     Some(overrides)
 }

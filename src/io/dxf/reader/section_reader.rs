@@ -15868,9 +15868,9 @@ impl<'a> SectionReader<'a> {
             if let Some(overrides) =
                 crate::entities::dimension::overrides_from_extended_data(&dc.common.extended_data)
             {
-                dc.common
-                    .extended_data
-                    .take_record(crate::entities::dimension::is_dstyle_record);
+                crate::entities::dimension::remove_dstyle_from_extended_data(
+                    &mut dc.common.extended_data,
+                );
                 dc.overrides = overrides;
             }
         }

@@ -2042,6 +2042,54 @@ fn dstyle_replacement_keeps_neighboring_acad_values() {
     assert_eq!(lines.iter().filter(|l| **l == "DSTYLE").count(), 1, "DSTYLE replaced once");
 }
 
+/// A lowercase `acad` record with values both before and after the DSTYLE
+/// sublist is updated in place, not duplicated or stripped of its neighbors.
+#[test]
+fn lowercase_acad_dstyle_replacement_keeps_surrounding_values() {
+    use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+    let mut doc = CadDocument::new();
+    let mut dim = dimension_with_overrides();
+    let mut acad = ExtendedDataRecord::new("acad");
+    acad.values = vec![
+        XDataValue::String("BEFORE".into()),
+        XDataValue::String("DSTYLE".into()),
+        XDataValue::ControlString("{".into()),
+        XDataValue::Integer16(40),
+        XDataValue::Real(1.0),
+        XDataValue::ControlString("}".into()),
+        XDataValue::String("AFTER".into()),
+    ];
+    dim.base.common.extended_data.add_record(acad);
+    doc.add_entity(EntityType::Dimension(Box::new(Dimension::Linear(dim)))).unwrap();
+    let dxf = String::from_utf8(DxfWriter::new(&doc).write_to_vec().unwrap()).unwrap();
+    let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
+    assert!(lines.windows(2).any(|w| w[0] == "1000" && w[1] == "BEFORE"), "leading neighbor kept");
+    assert!(lines.windows(2).any(|w| w[0] == "1000" && w[1] == "AFTER"), "trailing neighbor kept");
+    assert_eq!(lines.iter().filter(|l| **l == "DSTYLE").count(), 1, "one DSTYLE list");
+}
+
+/// R12 XDATA carries no 1005 handle payload, so handle-valued overrides are
+/// skipped while real/integer/text overrides still export.
+#[test]
+fn r12_dstyle_skips_handle_overrides() {
+    use acadrust::entities::dimension::{DimensionOverride, DimensionOverrideValue};
+    use acadrust::types::Handle;
+    let mut doc = CadDocument::with_version(DxfVersion::AC1009);
+    let mut dim = dimension_with_overrides();
+    dim.base.overrides.push(DimensionOverride {
+        code: 340,
+        value: DimensionOverrideValue::Handle(Handle::new(0x1234)),
+    });
+    doc.add_entity(EntityType::Dimension(Box::new(Dimension::Linear(dim)))).unwrap();
+    let dxf = String::from_utf8(DxfWriter::new(&doc).with_version(DxfVersion::AC1009).write_to_vec().unwrap()).unwrap();
+    let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
+    let dim_at = lines.iter().position(|l| *l == "DIMENSION").expect("DIMENSION written");
+    let at = dim_at + lines[dim_at..].iter().position(|l| *l == "DSTYLE").expect("DSTYLE written");
+    let end = lines[at..].iter().position(|l| *l == "}").expect("DSTYLE closer") + at;
+    assert!(!lines[at..end].iter().any(|l| *l == "1005"), "no R12 1005 handle payload in DSTYLE");
+    assert!(lines.windows(4).any(|w| w[0] == "1070" && w[1] == "41" && w[2] == "1040" && w[3] == "3.0"), "real override kept");
+}
+
 fn binary_dxf_roundtrip(doc: CadDocument) -> CadDocument {
     let writer = DxfWriter::new_binary(&doc);
     let bytes = writer.write_to_vec().expect("Binary DXF write failed");

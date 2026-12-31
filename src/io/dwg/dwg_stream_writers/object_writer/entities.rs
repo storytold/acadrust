@@ -2467,7 +2467,9 @@ impl<'a> DwgObjectWriter<'a> {
                     .retain(|(app, _)| *app != acad_handle);
             }
             if base.overrides.is_empty() {
-                crate::entities::dimension::remove_dstyle_from_extended_data(&mut common.extended_data);
+                if crate::entities::dimension::overrides_from_extended_data(&common.extended_data).is_some() {
+                    crate::entities::dimension::remove_dstyle_from_extended_data(&mut common.extended_data);
+                }
             } else {
                 common.extended_data.merge_modeled_record(
                     &crate::entities::dimension::dstyle_record(&base.overrides),

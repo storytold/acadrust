@@ -820,7 +820,7 @@ impl DimStyle {
         ds.dimfxl = header.dim_fixed_ext_line_length;
         ds.dimjogang = header.dim_jog_angle;
         ds.dimtfill = header.dim_text_fill;
-        ds.dimtfillclr = header.dim_text_fill_color.index().unwrap_or(0) as i16;
+        ds.dimtfillclr = header.dim_text_fill_color.approximate_index();
         ds.dimtfillclr_true_color = header.dim_text_fill_color.to_true_color_value().map(|_| header.dim_text_fill_color);
         ds.dimtol = header.dim_tolerance;
         ds.dimlim = header.dim_limits;
@@ -830,6 +830,7 @@ impl DimStyle {
         ds.dimse2 = header.dim_suppress_ext2;
         ds.dimtad = header.dim_text_above;
         ds.dimzin = header.dim_zero_suppression;
+        ds.dimazin = header.dim_alt_zero_suppression;
         ds.dimarcsym = header.dim_arc_symbol;
         ds.dimtxt = header.dim_text_height;
         ds.dimcen = header.dim_center_mark;
@@ -847,11 +848,11 @@ impl DimStyle {
         ds.dimtix = header.dim_force_text_inside;
         ds.dimsoxd = header.dim_suppress_outside_ext;
         ds.dimclrd_true_color = header.dim_line_color.to_true_color_value().map(|_| header.dim_line_color);
-        ds.dimclrd = header.dim_line_color.index().unwrap_or(0) as i16;
+        ds.dimclrd = header.dim_line_color.approximate_index();
         ds.dimclre_true_color = header.dim_ext_line_color.to_true_color_value().map(|_| header.dim_ext_line_color);
-        ds.dimclre = header.dim_ext_line_color.index().unwrap_or(0) as i16;
+        ds.dimclre = header.dim_ext_line_color.approximate_index();
         ds.dimclrt_true_color = header.dim_text_color.to_true_color_value().map(|_| header.dim_text_color);
-        ds.dimclrt = header.dim_text_color.index().unwrap_or(0) as i16;
+        ds.dimclrt = header.dim_text_color.approximate_index();
         ds.dimadec = header.dim_angular_decimal_places;
         ds.dimunit = header.dim_unit;
         ds.dimdec = header.dim_decimal_places;
@@ -913,7 +914,7 @@ impl DimStyle {
 pub(crate) const OVERRIDE_CODES: &[i16] = &[
     3, 4, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78,
     90, 140, 141, 142, 143, 144, 145, 146, 147, 148, 170, 171, 172, 173, 174, 175, 176, 177,
-    178, 179, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285,
+    79, 178, 179, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285,
     286, 287, 288, 289, 290, 294, 340, 341, 342, 343, 344, 345, 346, 347, 371, 372,
 ];
 
