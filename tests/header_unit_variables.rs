@@ -67,6 +67,44 @@ fn dxf_dimfit_alone_still_feeds_dimfit() {
 }
 
 #[test]
+fn dxf_annoallvisible_private_variable_reads_its_290_value() {
+    // No standard DXF variable carries this; the writer emits the private
+    // $ANNOALLVISIBLE (290) so the DWG header bit survives a DXF cycle.
+    let h = dxf_header("  9\n$ANNOALLVISIBLE\n290\n     1\n");
+    assert!(h.anno_all_visible, "290 1 sets anno_all_visible");
+    let h = dxf_header("  9\n$ANNOALLVISIBLE\n290\n     0\n");
+    assert!(!h.anno_all_visible, "290 0 clears anno_all_visible");
+}
+
+#[test]
+fn dxf_annoallvisible_without_value_keeps_next_variable() {
+    // A value-less $ANNOALLVISIBLE must not consume the next variable's
+    // marker (code 9); only a 290 pair is its value.
+    let h = dxf_header("  9\n$ANNOALLVISIBLE\n  9\n$DIMSCALE\n 40\n    2.5\n");
+    assert!(!h.anno_all_visible, "no 290 value leaves anno_all_visible clear");
+    assert!(
+        (h.dim_scale - 2.5).abs() < 1e-9,
+        "$DIMSCALE after a value-less $ANNOALLVISIBLE is read, got {}",
+        h.dim_scale
+    );
+}
+
+#[test]
+fn dxf_annoallvisible_without_value_keeps_endsec() {
+    // Likewise a value-less $ANNOALLVISIBLE at the end of HEADER must not
+    // consume ENDSEC (code 0), which would lose the following sections.
+    let text = "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  9\n$ANNOALLVISIBLE\n  0\nENDSEC\n\
+                  0\nSECTION\n  2\nENTITIES\n  0\nLINE\n\
+                  8\n0\n 10\n0.0\n 20\n0.0\n 30\n0.0\n 11\n1.0\n 21\n1.0\n 31\n0.0\n  0\nENDSEC\n  0\nEOF\n";
+    let doc = DxfReader::from_reader(Cursor::new(text.as_bytes()))
+        .expect("open")
+        .read()
+        .expect("read");
+    assert!(!doc.header.anno_all_visible);
+    assert_eq!(doc.entities().count(), 1, "entity section after ENDSEC is read");
+}
+
+#[test]
 fn dxf_reads_acadmaintver() {
     let h = dxf_header("  9\n$ACADMAINTVER\n 90\n   329\n");
     assert_eq!(h.acad_maintenance_version, 329);

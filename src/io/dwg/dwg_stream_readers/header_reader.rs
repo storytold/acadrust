@@ -945,8 +945,10 @@ mod tests {
 
     #[test]
     fn test_anno_all_visible_bit_roundtrips() {
-        // Bit 0x1000 of the R2000+ header flags word: 0 in the toh_CIV files (TrueView hides
-        // their mismatched-scale annotative leaders), 1 in fsi_FSI-0208, all else equal.
+        // Bit 0x1000 of the R2000+ header flags word, identified by elimination
+        // from the corpus flags word (0 in most files, 1 in fsi_FSI-0208).
+        // Storage only: no corpus viewport contains a mismatched-scale
+        // annotative object, so nothing here verifies viewer display.
         let mut original = HeaderVariables::default();
         original.anno_all_visible = true;
         let written = header_writer::write_header(DxfVersion::AC1032, &original, 0);
@@ -955,6 +957,92 @@ mod tests {
         let written = header_writer::write_header(DxfVersion::AC1032, &HeaderVariables::default(), 0);
         let read = read_header(&written, DxfVersion::AC1032, 0).unwrap();
         assert!(!read.anno_all_visible, "bit 0x1000 clear by default");
+
+        // Independently specified flags word (not just writer/reader agreeing
+        // on a shared wrong bit): with the adjacent flag bits 0x800
+        // (extended_names), 0x2000 (plotstyle_mode) and 0x4000 (ole_startup)
+        // set, locate the single stream bit each header field toggles, and
+        // check by patching those bits in the written bytes that the
+        // ANNOALLVISIBLE bit sits between the 0x800 and 0x2000 bits (i.e. it
+        // is 0x1000) and is not either neighbour.
+        fn with_adjacent(h: &mut HeaderVariables) {
+            h.extended_names = true;
+            h.plotstyle_mode = true;
+            h.ole_startup = true;
+            h.lineweight_display = false;
+            h.xedit = false;
+        }
+        // Stream position of the one bit that differs between two headers
+        // that differ only in one flag field (byte index, then bit from MSB).
+        fn toggled_bit(a: &[u8], b: &[u8]) -> (usize, u8) {
+            assert_eq!(a.len(), b.len(), "toggling one flag keeps the section size");
+            // Ignore the trailing CRC (2), end sentinel (16) and padding (8):
+            // they change with the flags word without carrying another copy.
+            let (a, b) = (&a[..a.len() - 26], &b[..b.len() - 26]);
+            let mut found = None;
+            for (i, (x, y)) in a.iter().zip(b).enumerate() {
+                let diff = x ^ y;
+                if diff != 0 {
+                    assert!(found.is_none(), "toggling one flag differs in one byte");
+                    assert!(diff.is_power_of_two(), "toggling one flag flips one bit");
+                    found = Some((i, diff));
+                }
+            }
+            found.expect("toggling one flag flips a bit")
+        }
+        fn bit_pos(bit: (usize, u8)) -> usize {
+            bit.0 * 8 + (7 - bit.1.trailing_zeros() as usize)
+        }
+
+        let mut base_h = HeaderVariables::default();
+        with_adjacent(&mut base_h);
+        let base = header_writer::write_header(DxfVersion::AC1032, &base_h, 0);
+
+        let mut anno_h = base_h.clone();
+        anno_h.anno_all_visible = true;
+        let anno_written = header_writer::write_header(DxfVersion::AC1032, &anno_h, 0);
+        let anno_bit = toggled_bit(&base, &anno_written);
+
+        let mut ext_h = base_h.clone();
+        ext_h.extended_names = false;
+        let ext_written = header_writer::write_header(DxfVersion::AC1032, &ext_h, 0);
+        let ext_bit = toggled_bit(&base, &ext_written);
+
+        let mut plot_h = base_h.clone();
+        plot_h.plotstyle_mode = false;
+        let plot_written = header_writer::write_header(DxfVersion::AC1032, &plot_h, 0);
+        let plot_bit = toggled_bit(&base, &plot_written);
+
+        let (lo, hi) = if bit_pos(ext_bit) < bit_pos(plot_bit) {
+            (bit_pos(ext_bit), bit_pos(plot_bit))
+        } else {
+            (bit_pos(plot_bit), bit_pos(ext_bit))
+        };
+        assert!(
+            lo < bit_pos(anno_bit) && bit_pos(anno_bit) < hi,
+            "ANNOALLVISIBLE stream bit sits between the 0x800 and 0x2000 bits (it is 0x1000)"
+        );
+
+        // Patching only the ANNOALLVISIBLE bit into the base flags word sets
+        // it while the adjacent bits keep their specified values.
+        let mut patched = base.clone();
+        patched[anno_bit.0] ^= anno_bit.1;
+        let read = read_header(&patched, DxfVersion::AC1032, 0).unwrap();
+        assert!(read.anno_all_visible, "patched 0x1000 bit is read as set");
+        assert!(read.extended_names, "0x800 neighbour stays set");
+        assert!(read.plotstyle_mode, "0x2000 neighbour stays set");
+        assert!(read.ole_startup, "0x4000 neighbour stays set");
+
+        // Patching a neighbour bit does not set ANNOALLVISIBLE.
+        for (neighbour, field) in [
+            (ext_bit, "extended_names"),
+            (plot_bit, "plotstyle_mode"),
+        ] {
+            let mut patched = base.clone();
+            patched[neighbour.0] ^= neighbour.1;
+            let read = read_header(&patched, DxfVersion::AC1032, 0).unwrap();
+            assert!(!read.anno_all_visible, "patching {field} does not set 0x1000");
+        }
     }
 
     #[test]

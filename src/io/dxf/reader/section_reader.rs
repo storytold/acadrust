@@ -2752,8 +2752,16 @@ impl<'a> SectionReader<'a> {
                     }
                 }
                 "$ANNOALLVISIBLE" => {
+                    // Only group 290 is this variable's value; push back the next
+                    // `$VAR` (9) or ENDSEC (0) marker for the outer loop.
                     if let Some(p) = self.reader.read_pair()? {
-                        hdr.anno_all_visible = p.as_bool() == Some(true);
+                        if p.code == 290 {
+                            if let Some(v) = p.as_bool() {
+                                hdr.anno_all_visible = v;
+                            }
+                        } else {
+                            self.reader.push_back(p);
+                        }
                     }
                 }
 
