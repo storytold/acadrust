@@ -2467,6 +2467,21 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
                     data.add_record(record);
                 }
                 self.write_xdata(&data)?;
+            } else if let EntityType::Dimension(dim) = entity {
+                // Overrides ride as the ACAD DSTYLE record, rebuilt from the
+                // model; any list left in the xdata is replaced, not doubled.
+                // A dimension without overrides keeps its xdata untouched.
+                let mut data = entity.common().extended_data.clone();
+                if dim.base().overrides.is_empty() {
+                    if crate::entities::dimension::overrides_from_extended_data(&data).is_some() {
+                        crate::entities::dimension::remove_dstyle_from_extended_data(&mut data);
+                    }
+                } else {
+                    data.merge_modeled_record(&crate::entities::dimension::dstyle_record(
+                        &dim.base().overrides,
+                    ));
+                }
+                self.write_xdata(&data)?;
             } else if let Some(record) = match entity {
                 EntityType::MText(m) => self.mtext_column_xdata(m),
                 _ => None,

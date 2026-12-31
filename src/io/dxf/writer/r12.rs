@@ -1469,6 +1469,36 @@ impl<'a, W: DxfStreamWriter> R12Writer<'a, W> {
                 .write_double(51, degrees(base.horizontal_direction))?;
         }
         self.normal(base.normal)?;
+        // Dimension overrides ride as the ACAD DSTYLE list even in R12
+        // output, where this writer emits no other xdata.
+        if !base.overrides.is_empty() {
+            use crate::entities::dimension::DimensionOverrideValue;
+            // R12 has no 1005 handle payload in XDATA: skip handle-valued
+            // overrides entirely and omit the list when none remain.
+            let overrides: Vec<_> = base
+                .overrides
+                .iter()
+                .filter(|entry| !matches!(entry.value, DimensionOverrideValue::Handle(_)))
+                .collect();
+            if !overrides.is_empty() {
+                self.writer.write_string(1001, "ACAD")?;
+                self.writer.write_string(1000, "DSTYLE")?;
+                self.writer.write_string(1002, "{")?;
+                for entry in overrides {
+                    self.writer.write_i16(1070, entry.code)?;
+                    match &entry.value {
+                        DimensionOverrideValue::Real(v) => self.writer.write_double(1040, *v)?,
+                        DimensionOverrideValue::Int(v) => match i16::try_from(*v) {
+                            Ok(v16) => self.writer.write_i16(1070, v16)?,
+                            Err(_) => self.writer.write_i32(1071, *v as i32)?,
+                        },
+                        DimensionOverrideValue::Text(s) => self.writer.write_string(1000, s)?,
+                        DimensionOverrideValue::Handle(_) => unreachable!(),
+                    }
+                }
+                self.writer.write_string(1002, "}")?;
+            }
+        }
         Ok(true)
     }
 }

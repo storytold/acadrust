@@ -114,7 +114,7 @@ impl ExtendedData {
         if let Some(existing) = self
             .records
             .iter_mut()
-            .find(|existing| existing.application_name == record.application_name)
+            .find(|existing| existing.application_name.eq_ignore_ascii_case(&record.application_name))
         {
             *existing = record;
         } else {
@@ -187,7 +187,16 @@ impl ExtendedData {
         let index = self
             .records
             .iter()
-            .position(|record| record.application_name == application_name)?;
+            .position(|record| record.application_name.eq_ignore_ascii_case(application_name))?;
+        Some(self.records.remove(index))
+    }
+
+    /// Remove and return the first record matching `matches`.
+    pub fn take_record(
+        &mut self,
+        matches: impl Fn(&ExtendedDataRecord) -> bool,
+    ) -> Option<ExtendedDataRecord> {
+        let index = self.records.iter().position(matches)?;
         Some(self.records.remove(index))
     }
 
@@ -196,7 +205,7 @@ impl ExtendedData {
         &self.records
     }
 
-    pub(crate) fn records_mut(&mut self) -> &mut [ExtendedDataRecord] {
+    pub(crate) fn records_mut(&mut self) -> &mut Vec<ExtendedDataRecord> {
         &mut self.records
     }
 

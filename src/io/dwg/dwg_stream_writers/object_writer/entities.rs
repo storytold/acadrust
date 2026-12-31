@@ -2444,7 +2444,41 @@ impl<'a> DwgObjectWriter<'a> {
 
     /// Write the common dimension data shared by all dimension types.
     fn write_common_dimension_data(&mut self, type_code: i16, base: &DimensionBase) {
-        self.entity_preamble(type_code, &base.common);
+        // Overrides ride as the ACAD DSTYLE extended-data list, rebuilt from
+        // the model. When the model list matches the record already in the
+        // xdata (an untouched DWG read), the preamble keeps the verbatim EED
+        // passthrough byte-for-byte instead.
+        let adjusted;
+        let existing = crate::entities::dimension::overrides_from_extended_data(&base.common.extended_data);
+        let matches = if base.overrides.is_empty() {
+            existing.is_none()
+        } else {
+            existing.as_ref() == Some(&base.overrides)
+        };
+        let common = if matches {
+            &base.common
+        } else {
+            let mut common = base.common.clone();
+            if let Some(acad) = self.document.app_ids.get("ACAD") {
+                let acad_handle = acad.handle.value();
+                common
+                    .extended_data
+                    .raw_dwg_eed
+                    .retain(|(app, _)| *app != acad_handle);
+            }
+            if base.overrides.is_empty() {
+                if crate::entities::dimension::overrides_from_extended_data(&common.extended_data).is_some() {
+                    crate::entities::dimension::remove_dstyle_from_extended_data(&mut common.extended_data);
+                }
+            } else {
+                common.extended_data.merge_modeled_record(
+                    &crate::entities::dimension::dstyle_record(&base.overrides),
+                );
+            }
+            adjusted = common;
+            &adjusted
+        };
+        self.entity_preamble(type_code, common);
 
         // R2010+: Version RC 280
         if self.version.r2010_plus() {

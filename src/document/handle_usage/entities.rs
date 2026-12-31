@@ -280,7 +280,13 @@ fn dimension(d: &Dimension, u: &mut HandleUsage) -> Result<()> {
         flip_arrow2: _,
         dwg_flags_byte: _,
         text_user_positioned: _,
+        overrides: _,
     } = b;
+    for entry in &b.overrides {
+        if let crate::entities::dimension::DimensionOverrideValue::Handle(h) = &entry.value {
+            u.optional(Some(*h));
+        }
+    }
     u.text(&b.text, "dimension.text")?;
     if let Some(t) = &b.user_text {
         u.text(t, "dimension.user_text")?;

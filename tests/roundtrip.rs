@@ -1984,6 +1984,112 @@ fn dwg_roundtrip_header_variables() {
 //  BINARY DXF ROUNDTRIP
 // ═══════════════════════════════════════════════════════════════════════════
 
+/// Clearing the last override on a DWG-read dimension removes its DSTYLE
+/// record on both DWG and DXF writes, so saving and reopening does not bring
+/// the cleared values back.
+#[test]
+fn clearing_the_last_override_stays_cleared_in_dwg_and_dxf() {
+    use acadrust::entities::dimension::DimensionOverrideValue;
+    let mut doc = CadDocument::new();
+    doc.add_entity(EntityType::Dimension(Box::new(Dimension::Linear(
+        dimension_with_overrides(),
+    ))))
+    .unwrap();
+    let mut back = dwg_roundtrip(&doc);
+    assert_eq!(first_dimension(&back).overrides.len(), 2, "DWG read carries DSTYLE overrides");
+    let handle = back
+        .entities()
+        .find_map(|e| matches!(e, EntityType::Dimension(_)).then(|| e.common().handle))
+        .expect("dimension present");
+    if let Some(EntityType::Dimension(dim)) = back.get_entity_mut(handle) {
+        dim.base_mut().overrides.clear();
+    }
+    let dwg = DwgWriter::write_to_vec(&back).unwrap();
+    let reread_dwg = DwgReader::from_stream(Cursor::new(dwg)).read().unwrap();
+    assert!(first_dimension(&reread_dwg).overrides.is_empty(), "cleared overrides stay clear in DWG");
+    let dxf = String::from_utf8(DxfWriter::new(&back).write_to_vec().unwrap()).unwrap();
+    assert!(!dxf.contains("DSTYLE"), "cleared overrides leave no DSTYLE xdata in DXF");
+    let reread_dxf = DxfReader::from_reader(Cursor::new(dxf.into_bytes())).unwrap().read().unwrap();
+    assert!(first_dimension(&reread_dxf).overrides.is_empty(), "cleared overrides stay clear in DXF");
+    let _ = DimensionOverrideValue::Real(0.0);
+}
+
+/// Replacing or removing a DSTYLE list keeps neighboring values in the same
+/// `ACAD` extended-data record: only the `DSTYLE { … }` span is touched.
+#[test]
+fn dstyle_replacement_keeps_neighboring_acad_values() {
+    use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+    let mut doc = CadDocument::new();
+    let dim = dimension_with_overrides();
+    let mut acad = ExtendedDataRecord::new("ACAD");
+    acad.values = vec![
+        XDataValue::String("DSTYLE".into()),
+        XDataValue::ControlString("{".into()),
+        XDataValue::Integer16(40),
+        XDataValue::Real(1.0),
+        XDataValue::ControlString("}".into()),
+        XDataValue::String("NEIGHBOR".into()),
+        XDataValue::String("KEEP".into()),
+    ];
+    let mut dim = dim;
+    dim.base.common.extended_data.add_record(acad);
+    doc.add_entity(EntityType::Dimension(Box::new(Dimension::Linear(dim)))).unwrap();
+    let dxf = String::from_utf8(DxfWriter::new(&doc).write_to_vec().unwrap()).unwrap();
+    let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
+    assert!(lines.windows(2).any(|w| w[0] == "1000" && w[1] == "KEEP"), "neighboring ACAD value kept: {dxf}");
+    assert!(lines.windows(2).any(|w| w[0] == "1000" && w[1] == "DSTYLE"), "DSTYLE still written");
+    // Count DSTYLE occurrences: only the replacement's one, not doubled.
+    assert_eq!(lines.iter().filter(|l| **l == "DSTYLE").count(), 1, "DSTYLE replaced once");
+}
+
+/// A lowercase `acad` record with values both before and after the DSTYLE
+/// sublist is updated in place, not duplicated or stripped of its neighbors.
+#[test]
+fn lowercase_acad_dstyle_replacement_keeps_surrounding_values() {
+    use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+    let mut doc = CadDocument::new();
+    let mut dim = dimension_with_overrides();
+    let mut acad = ExtendedDataRecord::new("acad");
+    acad.values = vec![
+        XDataValue::String("BEFORE".into()),
+        XDataValue::String("DSTYLE".into()),
+        XDataValue::ControlString("{".into()),
+        XDataValue::Integer16(40),
+        XDataValue::Real(1.0),
+        XDataValue::ControlString("}".into()),
+        XDataValue::String("AFTER".into()),
+    ];
+    dim.base.common.extended_data.add_record(acad);
+    doc.add_entity(EntityType::Dimension(Box::new(Dimension::Linear(dim)))).unwrap();
+    let dxf = String::from_utf8(DxfWriter::new(&doc).write_to_vec().unwrap()).unwrap();
+    let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
+    assert!(lines.windows(2).any(|w| w[0] == "1000" && w[1] == "BEFORE"), "leading neighbor kept");
+    assert!(lines.windows(2).any(|w| w[0] == "1000" && w[1] == "AFTER"), "trailing neighbor kept");
+    assert_eq!(lines.iter().filter(|l| **l == "DSTYLE").count(), 1, "one DSTYLE list");
+}
+
+/// R12 XDATA carries no 1005 handle payload, so handle-valued overrides are
+/// skipped while real/integer/text overrides still export.
+#[test]
+fn r12_dstyle_skips_handle_overrides() {
+    use acadrust::entities::dimension::{DimensionOverride, DimensionOverrideValue};
+    use acadrust::types::Handle;
+    let mut doc = CadDocument::with_version(DxfVersion::AC1009);
+    let mut dim = dimension_with_overrides();
+    dim.base.overrides.push(DimensionOverride {
+        code: 340,
+        value: DimensionOverrideValue::Handle(Handle::new(0x1234)),
+    });
+    doc.add_entity(EntityType::Dimension(Box::new(Dimension::Linear(dim)))).unwrap();
+    let dxf = String::from_utf8(DxfWriter::new(&doc).with_version(DxfVersion::AC1009).write_to_vec().unwrap()).unwrap();
+    let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
+    let dim_at = lines.iter().position(|l| *l == "DIMENSION").expect("DIMENSION written");
+    let at = dim_at + lines[dim_at..].iter().position(|l| *l == "DSTYLE").expect("DSTYLE written");
+    let end = lines[at..].iter().position(|l| *l == "}").expect("DSTYLE closer") + at;
+    assert!(!lines[at..end].iter().any(|l| *l == "1005"), "no R12 1005 handle payload in DSTYLE");
+    assert!(lines.windows(4).any(|w| w[0] == "1070" && w[1] == "41" && w[2] == "1040" && w[3] == "3.0"), "real override kept");
+}
+
 fn binary_dxf_roundtrip(doc: CadDocument) -> CadDocument {
     let writer = DxfWriter::new_binary(&doc);
     let bytes = writer.write_to_vec().expect("Binary DXF write failed");
@@ -3478,4 +3584,128 @@ fn vertex_action_param_survives_dwg_and_dxf_roundtrips() {
         assert_eq!(vertex.single_dependency.dependency_class_version, 3);
         assert_eq!(vertex.single_dependency.class_version, 2);
     }
+}
+
+// ── Dimension overrides from DWG header current variables ───────────────────
+
+/// An R14-era dimension carries a null style handle (its style name resolves
+/// to no table record here) and takes the header's current dimension
+/// variables instead of the current style's. The difference is its override
+/// list, which a DXF rendition must carry as `ACAD DSTYLE` xdata — as ODA
+/// writes it for such files.
+#[test]
+fn dimension_overrides_from_dwg_header_current_vars_survive_to_dxf() {
+    let mut doc = CadDocument::with_version(DxfVersion::AC1014);
+    doc.header.dim_text_height = 2.5;
+    doc.header.dim_scale = 3.0;
+    doc.header.dim_arrow_size = 3.0;
+    if let Some(standard) = doc.dim_styles.get("Standard") {
+        doc.header.current_dimstyle_handle = standard.handle;
+    }
+    let mut dim = DimensionLinear::new(Vector3::new(0.0, 0.0, 0.0), Vector3::new(10.0, 0.0, 0.0));
+    dim.base.style_name = "MissingStyle".to_string();
+    doc.add_entity(EntityType::Dimension(Box::new(Dimension::Linear(dim))))
+        .unwrap();
+
+    let dwg = DwgWriter::write_to_vec(&doc).unwrap();
+    let back = DwgReader::from_stream(Cursor::new(dwg)).read().unwrap();
+    let text = String::from_utf8(DxfWriter::new(&back).write_to_vec().unwrap()).unwrap();
+    assert!(
+        text.contains("DSTYLE"),
+        "DXF rendition must carry the header-current overrides as a DSTYLE list"
+    );
+    // The override values themselves (DIMTXT 140 -> 2.5), as DXF code/value pairs.
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let has_pair = lines
+        .windows(4)
+        .any(|w| w[0] == "1070" && w[1] == "140" && w[2] == "1040" && w[3] == "2.5");
+    assert!(has_pair, "DIMTXT override 140 -> 2.5 missing from DSTYLE list");
+}
+
+// ── Dimension DSTYLE overrides ──────────────────────────────────────────────
+
+fn dimension_with_overrides() -> DimensionLinear {
+    use acadrust::entities::dimension::{DimensionOverride, DimensionOverrideValue};
+    let mut dim = DimensionLinear::new(Vector3::new(0.0, 0.0, 0.0), Vector3::new(10.0, 0.0, 0.0));
+    dim.base.overrides = vec![
+        DimensionOverride {
+            code: 41,
+            value: DimensionOverrideValue::Real(3.0),
+        },
+        DimensionOverride {
+            code: 271,
+            value: DimensionOverrideValue::Int(2),
+        },
+    ];
+    dim
+}
+
+fn first_dimension(doc: &CadDocument) -> DimensionBase {
+    doc.entities()
+        .find_map(|e| match e {
+            EntityType::Dimension(d) => Some(d.base().clone()),
+            _ => None,
+        })
+        .expect("document has a dimension")
+}
+
+#[test]
+fn dimension_dstyle_overrides_roundtrip_dxf() {
+    use acadrust::entities::dimension::DimensionOverrideValue;
+    let mut doc = CadDocument::new();
+    doc.add_entity(EntityType::Dimension(Box::new(Dimension::Linear(
+        dimension_with_overrides(),
+    ))))
+    .unwrap();
+
+    let bytes = DxfWriter::new(&doc).write_to_vec().unwrap();
+    let text = String::from_utf8(bytes.clone()).unwrap();
+    assert!(
+        text.contains("DSTYLE"),
+        "DXF writer must emit the ACAD DSTYLE override list"
+    );
+
+    let back = DxfReader::from_reader(Cursor::new(bytes))
+        .unwrap()
+        .read()
+        .unwrap();
+    let base = first_dimension(&back);
+    assert_eq!(base.overrides.len(), 2);
+    assert_eq!(
+        base.override_value(41),
+        Some(&DimensionOverrideValue::Real(3.0))
+    );
+    assert_eq!(
+        base.override_value(271),
+        Some(&DimensionOverrideValue::Int(2))
+    );
+}
+
+#[test]
+fn dimension_dstyle_overrides_roundtrip_dwg() {
+    use acadrust::entities::dimension::DimensionOverrideValue;
+    let mut doc = CadDocument::new();
+    doc.add_entity(EntityType::Dimension(Box::new(Dimension::Linear(
+        dimension_with_overrides(),
+    ))))
+    .unwrap();
+
+    let back = dwg_roundtrip(&doc);
+    let base = first_dimension(&back);
+    assert_eq!(base.overrides.len(), 2);
+    assert_eq!(
+        base.override_value(41),
+        Some(&DimensionOverrideValue::Real(3.0))
+    );
+    assert_eq!(
+        base.override_value(271),
+        Some(&DimensionOverrideValue::Int(2))
+    );
+
+    // And DWG → DXF must carry them as DSTYLE xdata too.
+    let text = String::from_utf8(DxfWriter::new(&back).write_to_vec().unwrap()).unwrap();
+    assert!(
+        text.contains("DSTYLE"),
+        "DXF export of a DWG-read dimension must emit DSTYLE"
+    );
 }

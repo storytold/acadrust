@@ -1,7 +1,8 @@
 //! Dimension entity types
 
 use crate::entities::EntityCommon;
-use crate::types::{Matrix3, Transform, Vector3};
+use crate::types::{Handle, Matrix3, Transform, Vector3};
+use crate::xdata::{ExtendedData, ExtendedDataRecord, XDataValue};
 
 /// Dimension type flags
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +41,33 @@ pub enum AttachmentPointType {
     BottomLeft = 7,
     BottomCenter = 8,
     BottomRight = 9,
+}
+
+/// One dimension-variable override (a single entry of the `ACAD` `DSTYLE`
+/// list): a DIMSTYLE group code and its value. Codes are DXF group codes
+/// (40 = DIMSCALE, 140 = DIMTXT, …); values use group semantics, so code 50
+/// (DIMJOGANG) is in degrees as DXF carries it.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct DimensionOverride {
+    /// DXF group code of the dimension variable.
+    pub code: i16,
+    /// The override value.
+    pub value: DimensionOverrideValue,
+}
+
+/// Typed value of a [`DimensionOverride`].
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum DimensionOverrideValue {
+    /// Group 1040 (real).
+    Real(f64),
+    /// Groups 1070/1071 (integers; booleans travel as 0/1).
+    Int(i64),
+    /// Groups 1000/1003 (text).
+    Text(String),
+    /// Group 1005 (handle: text style, arrow block, linetype references).
+    Handle(Handle),
 }
 
 /// Base dimension entity
@@ -101,6 +129,14 @@ pub struct DimensionBase {
     /// follows the dimension style (DIMTAD etc.); when true `text_middle_point`
     /// is an explicit override.
     pub text_user_positioned: bool,
+    /// Per-dimension variable overrides (the `ACAD` `DSTYLE` list): dimension
+    /// variables whose values differ from the named style's. In DXF they ride
+    /// as `DSTYLE` xdata; in DWG as the same list in extended entity data.
+    /// Dimensions written by R14-era DWG writers instead carry a null style
+    /// handle and take the header's current variables; readers materialise
+    /// that difference here (see the DWG builder).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub overrides: Vec<DimensionOverride>,
 }
 
 impl DimensionBase {
@@ -132,7 +168,34 @@ impl DimensionBase {
             // Bit 0 set: the text sits at its default place.
             dwg_flags_byte: 0x01,
             text_user_positioned: false,
+            overrides: Vec::new(),
         }
+    }
+
+    /// Set (or replace) the override for one dimension variable `code`.
+    pub fn set_override(&mut self, code: i16, value: DimensionOverrideValue) {
+        if let Some(existing) = self.overrides.iter_mut().find(|o| o.code == code) {
+            existing.value = value;
+        } else {
+            self.overrides.push(DimensionOverride { code, value });
+        }
+    }
+
+    /// The override value for dimension variable `code`, if any.
+    pub fn override_value(&self, code: i16) -> Option<&DimensionOverrideValue> {
+        self.overrides
+            .iter()
+            .find(|o| o.code == code)
+            .map(|o| &o.value)
+    }
+
+    /// The named style with this dimension's overrides applied.
+    pub fn effective_dimstyle(&self, style: &crate::tables::DimStyle) -> crate::tables::DimStyle {
+        let mut effective = style.clone();
+        for entry in &self.overrides {
+            effective.apply_override(entry.code, &entry.value);
+        }
+        effective
     }
 
     /// Builder: Set the text override
@@ -894,6 +957,134 @@ impl Default for DimensionLargeRadial {
             jog_point: Vector3::ZERO,
         }
     }
+}
+
+/// The `start..end` span of the `DSTYLE { … }` sublist inside an `ACAD` record,
+/// when present. Other values in the same record are left untouched.
+fn dstyle_span(values: &[XDataValue]) -> Option<(usize, usize)> {
+    let start = values
+        .windows(2)
+        .position(|w| matches!(w[0], XDataValue::String(ref s) if s == "DSTYLE") && matches!(w[1], XDataValue::ControlString(ref s) if s == "{"))?;
+    let mut depth = 0i32;
+    let end = values
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .find_map(|(i, value)| {
+            if let XDataValue::ControlString(s) = value {
+                if s == "{" {
+                    depth += 1;
+                } else if s == "}" {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(i + 1);
+                    }
+                }
+            }
+            None
+        })?;
+    Some((start, end))
+}
+
+/// Whether `record` is an `ACAD` `DSTYLE` list (the override carrier), possibly
+/// among other values the same application owns.
+pub(crate) fn is_dstyle_record(record: &ExtendedDataRecord) -> bool {
+    record.application_name.eq_ignore_ascii_case("ACAD") && dstyle_span(&record.values).is_some()
+}
+
+/// Remove just the `DSTYLE { … }` list from an `ACAD` extended-data record,
+/// keeping any neighboring values before or after it.
+/// An `ACAD` record left with no values is removed entirely.
+pub(crate) fn remove_dstyle_from_extended_data(xdata: &mut ExtendedData) {
+    let Some(at) = xdata
+        .records_mut()
+        .iter()
+        .position(|record| record.application_name.eq_ignore_ascii_case("ACAD") && is_dstyle_record(record))
+    else {
+        return;
+    };
+    let record = &mut xdata.records_mut()[at];
+    let Some((start, end)) = dstyle_span(&record.values) else {
+        return;
+    };
+    record.values.drain(start..end);
+    if record.values.is_empty() {
+        xdata.records_mut().remove(at);
+    }
+}
+
+/// Parse the `DSTYLE { (code value)* }` sublist of a record into overrides.
+/// Neighboring ACAD values around the sublist are ignored here and kept by the
+/// callers that replace or remove only the span.
+pub(crate) fn overrides_from_dstyle_record(
+    record: &ExtendedDataRecord,
+) -> Option<Vec<DimensionOverride>> {
+    if !is_dstyle_record(record) {
+        return None;
+    }
+    let (start, end) = dstyle_span(&record.values)?;
+    let mut values = record.values[start + 2..end - 1].iter();
+    let mut overrides = Vec::new();
+    while let Some(code) = values.next() {
+        let code = match code {
+            XDataValue::Integer16(code) => *code,
+            XDataValue::Integer32(code) => i16::try_from(*code).ok()?,
+            _ => return None,
+        };
+        overrides.push(DimensionOverride { code, value: override_value_from_xdata(values.next()?)? });
+    }
+    Some(overrides)
+}
+
+fn override_value_from_xdata(value: &XDataValue) -> Option<DimensionOverrideValue> {
+    Some(match value {
+        XDataValue::Real(v) | XDataValue::Distance(v) | XDataValue::ScaleFactor(v) => {
+            DimensionOverrideValue::Real(*v)
+        }
+        XDataValue::Integer16(v) => DimensionOverrideValue::Int(i64::from(*v)),
+        XDataValue::Integer32(v) => DimensionOverrideValue::Int(i64::from(*v)),
+        XDataValue::String(s) | XDataValue::LayerName(s) => {
+            DimensionOverrideValue::Text(s.clone())
+        }
+        XDataValue::Handle(h) => DimensionOverrideValue::Handle(*h),
+        _ => return None,
+    })
+}
+
+/// Build the `ACAD` `DSTYLE` xdata record carrying `overrides`.
+pub(crate) fn dstyle_record(overrides: &[DimensionOverride]) -> ExtendedDataRecord {
+    let mut record = ExtendedDataRecord::new("ACAD");
+    let mut values = vec![
+        XDataValue::String("DSTYLE".to_string()),
+        XDataValue::ControlString("{".to_string()),
+    ];
+    for entry in overrides {
+        values.push(XDataValue::Integer16(entry.code));
+        values.push(match &entry.value {
+            DimensionOverrideValue::Real(v) => XDataValue::Real(*v),
+            DimensionOverrideValue::Int(v) => match i16::try_from(*v) {
+                Ok(v16) => XDataValue::Integer16(v16),
+                Err(_) => XDataValue::Integer32(*v as i32),
+            },
+            DimensionOverrideValue::Text(s) => XDataValue::String(s.clone()),
+            DimensionOverrideValue::Handle(h) => XDataValue::Handle(*h),
+        });
+    }
+    values.push(XDataValue::ControlString("}".to_string()));
+    record.values = values;
+    record
+}
+
+/// Extract the overrides from an `ACAD` `DSTYLE` record in `xdata`, if one
+/// parses cleanly. The record itself stays in place; writers that rebuild
+/// the list from the model field remove it first (see `take_record`).
+pub(crate) fn overrides_from_extended_data(
+    xdata: &ExtendedData,
+) -> Option<Vec<DimensionOverride>> {
+    xdata.records()
+        .iter()
+        .find(|record| is_dstyle_record(record))
+        .and_then(overrides_from_dstyle_record)
 }
 
 /// Unified dimension enum for all dimension types

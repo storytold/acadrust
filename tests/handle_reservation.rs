@@ -330,3 +330,23 @@ fn new_map_object_data_classes_remain_uninspectable() {
         assert_public_coverage_refusal(d);
     }
 }
+
+#[test]
+fn dimension_override_handle_is_reserved() {
+    use acadrust::entities::{
+        dimension::{DimensionOverride, DimensionOverrideValue},
+        Dimension, DimensionLinear, EntityType,
+    };
+    use acadrust::types::{Handle, Vector3};
+    let mut doc = CadDocument::new();
+    let mut dim = DimensionLinear::new(Vector3::ZERO, Vector3::new(10.0, 0.0, 0.0));
+    dim.base.overrides.push(DimensionOverride {
+        code: 330,
+        value: DimensionOverrideValue::Handle(Handle::new(9000)),
+    });
+    doc.add_entity(EntityType::Dimension(Box::new(Dimension::Linear(dim)))).unwrap();
+    assert!(
+        doc.try_reserve_handles(1).unwrap().get(0).unwrap().value() > 9000,
+        "a group-1005 handle moved into a dimension override is reserved"
+    );
+}
