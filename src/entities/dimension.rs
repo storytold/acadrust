@@ -965,6 +965,55 @@ pub(crate) fn is_dstyle_record(record: &ExtendedDataRecord) -> bool {
         && matches!(record.values.first(), Some(XDataValue::String(s)) if s == "DSTYLE")
 }
 
+/// Remove the `DSTYLE { … }` list from an `ACAD` extended-data record, keeping
+/// any neighboring values the same record carries after the closing brace.
+/// An `ACAD` record left with no values is removed entirely.
+pub(crate) fn remove_dstyle_from_extended_data(xdata: &mut ExtendedData) {
+    let Some(at) = xdata
+        .records_mut()
+        .iter()
+        .position(|record| record.application_name.eq_ignore_ascii_case("ACAD") && is_dstyle_record(record))
+    else {
+        return;
+    };
+    let record = &mut xdata.records_mut()[at];
+    let start = record
+        .values
+        .iter()
+        .position(|value| matches!(value, XDataValue::String(s) if s == "DSTYLE"))
+        .unwrap_or(0);
+    let mut depth = 0i32;
+    let end = record
+        .values
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .find_map(|(i, value)| {
+            if let XDataValue::ControlString(s) = value {
+                if s == "{" {
+                    depth += 1;
+                } else if s == "}" {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(i + 1);
+                    }
+                }
+            }
+            None
+        });
+    match end {
+        Some(end) => {
+            record.values.drain(start..end);
+            if record.values.is_empty() {
+                xdata.records_mut().remove(at);
+            }
+        }
+        None => {
+            xdata.records_mut().remove(at);
+        }
+    }
+}
+
 /// Parse a `DSTYLE` record's values into overrides. Returns `None` when the
 /// list is not exactly `DSTYLE { (code value)* }` — callers then leave the
 /// record untouched in the extended data.

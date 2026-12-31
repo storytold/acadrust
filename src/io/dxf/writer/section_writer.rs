@@ -2472,9 +2472,10 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
                 // model; any list left in the xdata is replaced, not doubled.
                 // A dimension without overrides keeps its xdata untouched.
                 let mut data = entity.common().extended_data.clone();
-                if !dim.base().overrides.is_empty() {
-                    data.take_record(crate::entities::dimension::is_dstyle_record);
-                    data.add_record(crate::entities::dimension::dstyle_record(
+                if dim.base().overrides.is_empty() {
+                    crate::entities::dimension::remove_dstyle_from_extended_data(&mut data);
+                } else {
+                    data.merge_modeled_record(&crate::entities::dimension::dstyle_record(
                         &dim.base().overrides,
                     ));
                 }

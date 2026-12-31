@@ -2449,19 +2449,16 @@ impl<'a> DwgObjectWriter<'a> {
         // xdata (an untouched DWG read), the preamble keeps the verbatim EED
         // passthrough byte-for-byte instead.
         let adjusted;
-        let common = if base.overrides.is_empty()
-            || crate::entities::dimension::overrides_from_extended_data(
-                &base.common.extended_data,
-            )
-            .as_ref()
-            == Some(&base.overrides)
-        {
+        let existing = crate::entities::dimension::overrides_from_extended_data(&base.common.extended_data);
+        let matches = if base.overrides.is_empty() {
+            existing.is_none()
+        } else {
+            existing.as_ref() == Some(&base.overrides)
+        };
+        let common = if matches {
             &base.common
         } else {
             let mut common = base.common.clone();
-            common
-                .extended_data
-                .take_record(crate::entities::dimension::is_dstyle_record);
             if let Some(acad) = self.document.app_ids.get("ACAD") {
                 let acad_handle = acad.handle.value();
                 common
@@ -2469,11 +2466,13 @@ impl<'a> DwgObjectWriter<'a> {
                     .raw_dwg_eed
                     .retain(|(app, _)| *app != acad_handle);
             }
-            common
-                .extended_data
-                .add_record(crate::entities::dimension::dstyle_record(
-                    &base.overrides,
-                ));
+            if base.overrides.is_empty() {
+                crate::entities::dimension::remove_dstyle_from_extended_data(&mut common.extended_data);
+            } else {
+                common.extended_data.merge_modeled_record(
+                    &crate::entities::dimension::dstyle_record(&base.overrides),
+                );
+            }
             adjusted = common;
             &adjusted
         };

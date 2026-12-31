@@ -205,7 +205,7 @@ impl ExtendedData {
         &self.records
     }
 
-    pub(crate) fn records_mut(&mut self) -> &mut [ExtendedDataRecord] {
+    pub(crate) fn records_mut(&mut self) -> &mut Vec<ExtendedDataRecord> {
         &mut self.records
     }
 

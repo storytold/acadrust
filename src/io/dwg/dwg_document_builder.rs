@@ -9204,72 +9204,97 @@ fn matrix_from_dxf_4x3(v: &[f64; 12]) -> crate::types::Matrix4 {
 
 /// The root dictionary's DIMSTYLEDATA XRECORD as overrides: global current
 /// values (DIMTAD, DIMTMOVE, …) that R14-era files keep out of the header.
-/// Returns the first cleanly-parsing DSTYLE list found among the objects.
+/// Only the XRECORD named by the root dictionary's `DIMSTYLEDATA` entry counts;
+/// an unrelated DSTYLE-shaped XRECORD elsewhere must not affect dimensions.
 fn dimstyledata_overrides(
     document: &CadDocument,
 ) -> Vec<crate::entities::dimension::DimensionOverride> {
     use crate::entities::dimension::{DimensionOverride, DimensionOverrideValue};
-    use crate::objects::XRecordValue;
-    for object in document.objects.values() {
-        let crate::objects::ObjectType::XRecord(record) = object else {
-            continue;
-        };
-        let mut entries = record.entries.iter();
-        let opens_with_dstyle = matches!(
-            entries.next(),
-            Some(e) if e.code == 1000 && matches!(&e.value, XRecordValue::String(s) if s == "DSTYLE")
-        ) && matches!(
-            entries.next(),
-            Some(e) if e.code == 1002 && matches!(&e.value, XRecordValue::String(s) if s == "{")
-        );
-        if !opens_with_dstyle {
-            continue;
-        }
-        let mut overrides = Vec::new();
-        let mut clean = true;
-        loop {
-            match entries.next() {
-                Some(e) if e.code == 1002 => break,
-                Some(e) => {
-                    let Some(code) = e
-                        .value
-                        .as_i32()
-                        .and_then(|v| i16::try_from(v).ok())
-                    else {
-                        clean = false;
-                        break;
-                    };
-                    let Some(value_entry) = entries.next() else {
-                        clean = false;
-                        break;
-                    };
-                    let value = match &value_entry.value {
-                        XRecordValue::Double(v) => DimensionOverrideValue::Real(*v),
-                        XRecordValue::Int16(v) => DimensionOverrideValue::Int(i64::from(*v)),
-                        XRecordValue::Int32(v) => DimensionOverrideValue::Int(i64::from(*v)),
-                        XRecordValue::Int64(v) => DimensionOverrideValue::Int(*v),
-                        XRecordValue::Byte(v) => DimensionOverrideValue::Int(i64::from(*v)),
-                        XRecordValue::Bool(v) => DimensionOverrideValue::Int(i64::from(*v)),
-                        XRecordValue::String(s) => DimensionOverrideValue::Text(s.clone()),
-                        XRecordValue::Handle(h) => DimensionOverrideValue::Handle(*h),
-                        _ => {
-                            clean = false;
-                            break;
-                        }
-                    };
-                    overrides.push(DimensionOverride { code, value });
-                }
-                None => {
-                    clean = false;
-                    break;
-                }
-            }
-        }
-        if clean {
-            return overrides;
-        }
+    use crate::objects::{ObjectType, XRecordValue};
+    let Some(handle) = document.named_objects_dictionary().and_then(|d| d.get("DIMSTYLEDATA")) else {
+        return Vec::new();
+    };
+    let Some(ObjectType::XRecord(record)) = document.objects.get(&handle) else {
+        return Vec::new();
+    };
+    let mut entries = record.entries.iter();
+    let opens_with_dstyle = matches!(
+        entries.next(),
+        Some(e) if e.code == 1000 && matches!(&e.value, XRecordValue::String(s) if s == "DSTYLE")
+    ) && matches!(
+        entries.next(),
+        Some(e) if e.code == 1002 && matches!(&e.value, XRecordValue::String(s) if s == "{")
+    );
+    if !opens_with_dstyle {
+        return Vec::new();
     }
-    Vec::new()
+    let mut overrides = Vec::new();
+    loop {
+        let Some(e) = entries.next() else { break };
+        if e.code == 1002 {
+            break;
+        }
+        let Some(code) = e.value.as_i32().and_then(|v| i16::try_from(v).ok()) else {
+            return Vec::new();
+        };
+        let Some(value_entry) = entries.next() else {
+            return Vec::new();
+        };
+        let value = match &value_entry.value {
+            XRecordValue::Double(v) => DimensionOverrideValue::Real(*v),
+            XRecordValue::Int16(v) => DimensionOverrideValue::Int(i64::from(*v)),
+            XRecordValue::Int32(v) => DimensionOverrideValue::Int(i64::from(*v)),
+            XRecordValue::Int64(v) => DimensionOverrideValue::Int(*v),
+            XRecordValue::Byte(v) => DimensionOverrideValue::Int(i64::from(*v)),
+            XRecordValue::Bool(v) => DimensionOverrideValue::Int(i64::from(*v)),
+            XRecordValue::String(s) => DimensionOverrideValue::Text(s.clone()),
+            XRecordValue::Handle(h) => DimensionOverrideValue::Handle(*h),
+            _ => return Vec::new(),
+        };
+        overrides.push(DimensionOverride { code, value });
+    }
+    overrides
+}
+
+#[cfg(test)]
+mod dimstyledata_lookup_tests {
+    use super::*;
+    use crate::objects::{ObjectType, XRecord, XRecordEntry, XRecordValue};
+    use crate::types::Handle;
+
+    #[test]
+    fn dimstyledata_overrides_follow_the_root_entry_only() {
+        let mut doc = CadDocument::new();
+        let root = doc.ensure_named_objects_dictionary();
+        let good = XRecord::named("DIMSTYLEDATA");
+        let mut good = good;
+        good.handle = doc.allocate_handle();
+        good.entries.push(XRecordEntry::new(1000, XRecordValue::String("DSTYLE".into())));
+        good.entries.push(XRecordEntry::new(1002, XRecordValue::String("{".into())));
+        good.entries.push(XRecordEntry::new(1070, XRecordValue::Int16(40)));
+        good.entries.push(XRecordEntry::new(1040, XRecordValue::Double(42.0)));
+        good.entries.push(XRecordEntry::new(1002, XRecordValue::String("}".into())));
+        let good_handle = good.handle;
+        doc.objects.insert(good_handle, ObjectType::XRecord(good));
+        if let Some(ObjectType::Dictionary(d)) = doc.objects.get_mut(&root) {
+            d.add_entry("DIMSTYLEDATA", good_handle);
+        } else {
+            panic!("root dictionary");
+        }
+        // An unrelated XRecord with the same DSTYLE shape and a different value.
+        let mut other = XRecord::named("OTHER");
+        other.handle = doc.allocate_handle();
+        other.entries.push(XRecordEntry::new(1000, XRecordValue::String("DSTYLE".into())));
+        other.entries.push(XRecordEntry::new(1002, XRecordValue::String("{".into())));
+        other.entries.push(XRecordEntry::new(1070, XRecordValue::Int16(40)));
+        other.entries.push(XRecordEntry::new(1040, XRecordValue::Double(99.0)));
+        other.entries.push(XRecordEntry::new(1002, XRecordValue::String("}".into())));
+        doc.objects.insert(other.handle, ObjectType::XRecord(other));
+        let overrides = dimstyledata_overrides(&doc);
+        assert_eq!(overrides.len(), 1, "only the root DIMSTYLEDATA entry is used");
+        assert_eq!(overrides[0].code, 40);
+        assert_eq!(overrides[0].value, crate::entities::dimension::DimensionOverrideValue::Real(42.0));
+    }
 }
 
 fn map_dimension_common(
