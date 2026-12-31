@@ -152,6 +152,7 @@ pub(super) fn visit(d: &CadDocument, u: &mut HandleUsage) -> Result<()> {
         extended_names: _,
         plotstyle_mode: _,
         ole_startup: _,
+        anno_all_visible: _,
         dim_scale: _,
         dim_arrow_size: _,
         dim_ext_line_offset: _,

@@ -841,6 +841,9 @@ fn write_header_fields(w: &mut SectionWriter, v: DxfVersion, h: &HeaderVariables
         if h.extended_names {
             flags |= 0x800;
         }
+        if h.anno_all_visible {
+            flags |= 0x1000;
+        }
         if h.plotstyle_mode {
             flags |= 0x2000;
         }

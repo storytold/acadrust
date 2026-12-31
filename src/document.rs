@@ -511,6 +511,12 @@ pub struct HeaderVariables {
     pub plotstyle_mode: bool,
     /// OLESTARTUP - OLE startup
     pub ole_startup: bool,
+    /// ANNOALLVISIBLE - annotative objects whose scale is not current still display.
+    /// DWG storage is bit 0x1000 of the R2000+ header flags word (the word's only
+    /// unassigned bit; 0 in most corpus files, 1 in fsi_FSI-0208). No standard DXF
+    /// variable carries it; the DXF writer/reader carry it under this name (290).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub anno_all_visible: bool,
 
     // ==================== Dimension Variables ====================
     /// DIMSCALE - Overall dimension scale factor
@@ -1029,6 +1035,7 @@ impl Default for HeaderVariables {
             extended_names: true,
             plotstyle_mode: true,
             ole_startup: false,
+            anno_all_visible: false,
 
             // Dimension variables
             dim_scale: 1.0,
