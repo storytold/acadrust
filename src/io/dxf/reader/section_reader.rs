@@ -10287,8 +10287,11 @@ impl<'a> SectionReader<'a> {
         let mut reactors = Vec::new();
         let mut group = String::new();
         // Pre-R2007 files carry the units as ACAD `DesignCenter Data`
-        // xdata `{ <version> <units> }` instead of group 70.
+        // xdata `{ <version> <units> }` instead of group 70. A following
+        // application's 1001 ends (but does not discard) that list, so the
+        // completed list is kept apart from the in-progress one.
         let mut design_center: Option<Vec<i16>> = None;
+        let mut completed_design_center: Option<Vec<i16>> = None;
 
         while let Some(pair) = self.reader.read_pair()? {
             if pair.code == 0 {
@@ -10297,7 +10300,11 @@ impl<'a> SectionReader<'a> {
             }
 
             match pair.code {
-                1001 => design_center = None,
+                1001 => {
+                    if let Some(done) = design_center.take() {
+                        completed_design_center = Some(done);
+                    }
+                }
                 1000 if pair.value_string == "DesignCenter Data" => {
                     design_center = Some(Vec::new())
                 }
@@ -10374,7 +10381,8 @@ impl<'a> SectionReader<'a> {
         // From R2007 on, group 70 is authoritative and a stale DesignCenter
         // list carried in the xdata must not override an authored zero.
         if block_record.units == 0 && dxf_version < DxfVersion::AC1021 {
-            if let Some(&units) = design_center.as_ref().and_then(|values| values.get(1)) {
+            let values = design_center.as_ref().or(completed_design_center.as_ref());
+            if let Some(&units) = values.and_then(|values| values.get(1)) {
                 block_record.units = units;
             }
         }
@@ -17319,9 +17327,12 @@ impl<'a> SectionReader<'a> {
         }
         // A numeric group 2 is the shape index DWG stores (shape_number): names that are
         // not numbers stay names (DWG then stores 0, as the file's own index is unknown).
+        // DWG stores the index as i16, so a numeric name outside that range
+        // (e.g. 65537) must stay a name: truncating it would reopen as a
+        // different shape (1) after a DWG round trip.
         if shape.shape_number == 0 {
-            if let Ok(n) = shape.shape_name.trim().parse::<i32>() {
-                shape.shape_number = n;
+            if let Ok(n) = shape.shape_name.trim().parse::<i16>() {
+                shape.shape_number = i32::from(n);
             }
         }
 

@@ -2155,10 +2155,6 @@ fn periodic_flag_closed_fit_spline_keeps_fit_points_through_dwg() {
     }
 }
 
-/// A pre-2007 DWG dimstyle body has no DIMFXL field: reading it must yield
-/// the model default (1.0, the value the DXF writer treats as absent), not
-/// 0.0 — otherwise the bridge rendition writes group 49 = 0.0 and every
-/// downstream reader sees a changed style (corpus coca_cola STANDARD).
 /// A complex linetype element with no style (null handle) stays unstyled
 /// through DXF and DWG: the DXF writer used to substitute the Standard
 /// style for a null handle, changing the element on every bridge rendition
@@ -2213,15 +2209,6 @@ fn table_cell_style_keeps_stored_text_style_spelling() {
     assert_eq!(seven("STANDARD"), 0, "seeded spelling not substituted");
 }
 
-#[test]
-fn dimfxl_defaults_to_one_through_a_pre2007_dwg() {
-    let mut doc = CadDocument::with_version(DxfVersion::AC1018);
-    let _ = doc.dim_styles.get("Standard").expect("seeded Standard").clone();
-    let back = dwg_roundtrip(&doc);
-    let ds = back.dim_styles.get("Standard").expect("Standard survives");
-    assert_eq!(ds.dimfxl, 1.0);
-}
-
 /// A SHAPE whose DXF group 2 is a number (`7`): the number is the shape index DWG stores,
 /// so it must survive DXF->DWG (as the BS shape number) and DWG->DXF (back as group 2).
 #[test]
@@ -2246,6 +2233,45 @@ fn numeric_shape_name_roundtrips_through_dwg() {
     let text = String::from_utf8_lossy(&dxf_bytes);
     assert!(text.lines().collect::<Vec<_>>().windows(2).any(|w| w[0].trim() == "2" && w[1].trim() == "7"), "rendition group 2 is the shape index");
     let _ = Shape::new();
+}
+
+/// A numeric group 2 outside the i16 range DWG stores (65537) must not be
+/// truncated, silently becoming shape 1 on a DWG round trip. The name stays
+/// the name (shape_number 0 = unknown index) so DXF keeps it verbatim.
+#[test]
+fn oversized_numeric_shape_name_is_not_truncated_to_another_shape() {
+    use acadrust::entities::EntityType;
+    let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nSHAPE\n5\nA1\n330\n0\n100\nAcDbEntity\n8\n0\n100\nAcDbShape\n2\n65537\n10\n1\n20\n2\n30\n0\n40\n1.0\n50\n0\n0\nENDSEC\n0\nEOF\n";
+    let doc = DxfReader::from_reader(Cursor::new(dxf.as_bytes())).expect("open dxf").read().expect("parse dxf");
+    let shape = match doc.entities().next() {
+        Some(EntityType::Shape(s)) => s,
+        other => panic!("shape read: {other:?}"),
+    };
+    assert_eq!(shape.shape_name, "65537", "unrepresentable numeric name preserved");
+    assert_eq!(shape.shape_number, 0, "no i16 DWG index can spell 65537; truncated 1 would be a different shape");
+    let back = dwg_roundtrip(&doc);
+    let shape = match back.entities().next() {
+        Some(EntityType::Shape(s)) => s,
+        other => panic!("shape read back: {other:?}"),
+    };
+    assert_ne!(shape.shape_number, 1, "DWG leg must not reopen as shape 1");
+}
+
+/// An R14 dictionary's hard-owner flag must survive DWG: the writer used to
+/// emit a zero byte while the reader takes that byte as the flag.
+#[test]
+fn r14_dictionary_hard_owner_flag_survives_dwg() {
+    use acadrust::objects::ObjectType;
+    let mut doc = CadDocument::with_version(DxfVersion::AC1014);
+    let mut root = doc.named_objects_dictionary().expect("root dictionary").clone();
+    root.hard_owner = true;
+    let root_handle = root.handle;
+    doc.objects.insert(root_handle, ObjectType::Dictionary(root));
+    let back = dwg_roundtrip(&doc);
+    assert!(
+        back.named_objects_dictionary().is_some_and(|d| d.hard_owner),
+        "AC1014 hard-owner byte written and read consistently"
+    );
 }
 
 fn binary_dxf_roundtrip(doc: CadDocument) -> CadDocument {

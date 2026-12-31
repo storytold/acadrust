@@ -84,6 +84,29 @@ fn block_units_from_designcenter_xdata_survive_pre2007_dxf_and_dwg() {
         4,
         "a zero group 70 does not suppress the DesignCenter units"
     );
+
+    // An unrelated application's xdata after the DesignCenter list must not
+    // discard the completed list: every 1001 starts a new application, and
+    // clearing the in-progress list on the next 1001 lost the units (the
+    // record then read back unitless with group 70 = 0).
+    let label_at = lines
+        .iter()
+        .position(|l| l.trim() == "DesignCenter Data")
+        .expect("DesignCenter label");
+    // Insert after the list's `1002 }` closer, not between its values.
+    let closer = (label_at + 1..lines.len())
+        .find(|&i| lines[i].trim() == "1002" && lines.get(i + 1).is_some_and(|v| v.trim() == "}"))
+        .expect("DesignCenter list closer");
+    lines.splice(closer + 2..closer + 2, ["1001", "OTHERAPP", "1000", "note"]);
+    let from_followed = DxfReader::from_reader(Cursor::new(lines.join("\n").into_bytes()))
+        .expect("DXF reader init")
+        .read()
+        .expect("DXF read");
+    assert_eq!(
+        from_followed.block_records.get("Millimetres").expect("record").units,
+        4,
+        "units survive unrelated xdata following the DesignCenter list"
+    );
 }
 
 #[test]

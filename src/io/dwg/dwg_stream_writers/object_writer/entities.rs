@@ -1933,8 +1933,11 @@ impl<'a> DwgObjectWriter<'a> {
         self.writer.write_bit_double(e.oblique_angle);
         // Thickness BD 39
         self.writer.write_bit_double(e.thickness);
-        // Shape index BS 2
-        self.writer.write_bit_short(e.shape_number as i16);
+        // Shape index BS 2. An index outside the i16 DWG field has no
+        // spelling there: write 0 (unknown) rather than truncating to a
+        // different shape's index.
+        self.writer
+            .write_bit_short(i16::try_from(e.shape_number).unwrap_or(0));
         // Extrusion 3BD 210
         self.writer.write_3bit_double(e.normal);
 
