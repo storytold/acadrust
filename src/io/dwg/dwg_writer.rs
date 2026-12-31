@@ -98,10 +98,19 @@ impl DwgWriter {
         let document: &CadDocument = if document.has_null_table_entries()
             || document.version < DxfVersion::AC1027
             || has_missing_classes(document)
+            || (document.version >= DxfVersion::AC1015
+                && document.version < DxfVersion::AC1032
+                && crate::io::dxf::multiline_attributes::has_multiline_attributes(document))
         {
             owned = document.clone();
             if owned.has_null_table_entries() {
                 owned.assign_table_entry_handles();
+            }
+            // Before R2018 a multiline attribute is written the way AutoCAD down-saves
+            // it: one line per attribute plus an ACAD_MLATT record, as the DXF writer
+            // does. Written embedded, a pre-2018 DWG loses every line after the first.
+            if owned.version >= DxfVersion::AC1015 && owned.version < DxfVersion::AC1032 {
+                crate::io::dxf::multiline_attributes::split(&mut owned);
             }
             if owned.version < DxfVersion::AC1027 {
                 // A table read from a file of this version is already valid
@@ -3068,6 +3077,214 @@ mod tests {
     use super::*;
     use crate::document::CadDocument;
     use crate::types::{DxfVersion, Handle};
+
+    #[test]
+    fn mleader_context_with_no_roots_survives_dwg_write() {
+        use crate::objects::{ObjectContextData, ObjectContextKind, ObjectType};
+        let mut doc = CadDocument::new();
+        doc.version = DxfVersion::AC1032;
+        doc.register_object_context_class("ACDB_MLEADEROBJECTCONTEXTDATA_CLASS");
+        let mut ctx = crate::entities::multileader::MultiLeaderAnnotContext::new();
+        ctx.scale_factor = 2.5;
+        ctx.text_height = 5.0;
+        ctx.has_text_contents = true;
+        ctx.text_string = "Note".into();
+        let handle = Handle::from(0x1000u64);
+        doc.objects.insert(
+            handle,
+            ObjectType::ObjectContextData(ObjectContextData {
+                handle,
+                owner_handle: Handle::from(0x1001u64),
+                reactors: vec![],
+                xdictionary_handle: None,
+                class_version: 4,
+                has_file_to_extension_dictionary: false,
+                uses_legacy_mleader_context_base: false,
+                is_default: true,
+                scale: Handle::from(0x1002u64),
+                kind: ObjectContextKind::MLeader(ctx),
+            }),
+        );
+        let dwg = DwgWriter::write_to_vec(&doc).unwrap();
+        let back = crate::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+        assert!(
+            back.objects
+                .values()
+                .any(|o| matches!(o, ObjectType::ObjectContextData(c) if matches!(c.kind, ObjectContextKind::MLeader(_)))),
+            "mleader context lost on DWG write"
+        );
+    }
+
+    #[test]
+    fn multiline_attrib_survives_a_pre_2018_dwg_write() {
+        use crate::entities::attribute_definition::MTextFlag;
+        use crate::entities::mtext::MText;
+        use crate::entities::{AttributeEntity, EntityType, Insert};
+        use crate::objects::ObjectType;
+        use crate::tables::BlockRecord;
+        use crate::types::Vector3;
+        let mut doc = CadDocument::new();
+        doc.version = DxfVersion::AC1021;
+        doc.block_records.add(BlockRecord::new("B"));
+        let mut insert = Insert::new("B", Vector3::ZERO);
+        let mut att = AttributeEntity::new("LEVEL".into(), "one".into());
+        att.is_multiline = true;
+        att.mtext_flag = MTextFlag::MultiLine;
+        att.embedded_mtext = Some(Box::new(MText::with_value("one\\Ptwo", Vector3::ZERO)));
+        insert.attributes.push(att);
+        doc.add_entity(EntityType::Insert(insert)).unwrap();
+        let dwg = DwgWriter::write_to_vec(&doc).unwrap();
+        let back = crate::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+        assert!(
+            back.objects
+                .values()
+                .any(|o| matches!(o, ObjectType::Dictionary(d) if d.entries.iter().any(|(k, _)| k == "ACAD_MLATT"))),
+            "MLATT dictionary written for the multiline attribute"
+        );
+        let attribs: Vec<(String, String)> = back
+            .entities()
+            .filter_map(|e| match e {
+                EntityType::Insert(i) => Some(i.attributes.iter().map(|a| (a.tag.clone(), a.value.clone())).collect::<Vec<_>>()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        // Per-line attribs, the first under the real tag again, both lines' values kept.
+        assert!(attribs.iter().any(|(t, v)| t == "LEVEL" && v == "one"), "first line: {attribs:?}");
+        assert!(attribs.iter().any(|(t, v)| t == "LEVEL_002" && v == "two"), "second line: {attribs:?}");
+    }
+
+    #[test]
+    fn table_recompose_record_is_written_to_dwg() {
+        use crate::objects::{Dictionary, ObjectType, TableStyle};
+        let mut doc = CadDocument::new();
+        doc.version = DxfVersion::AC1032;
+        let mut style = TableStyle::new("TS");
+        style.handle = Handle::from(0x1000u64);
+        let style_handle = style.handle;
+        doc.objects.insert(style_handle, ObjectType::TableStyle(style));
+        let mut dict = Dictionary::new();
+        dict.handle = Handle::from(0x1001u64);
+        dict.owner = style_handle;
+        dict.add_entry("ACAD_ROUNDTRIP_2008_TABLESTYLE_CELLSTYLEMAP", Handle::from(0x1002u64));
+        doc.objects.insert(dict.handle, ObjectType::Dictionary(dict));
+        let dwg = DwgWriter::write_to_vec(&doc).unwrap();
+        let back = crate::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+        let recompose = back.named_objects_dictionary().and_then(|d| d.get("ACDB_RECOMPOSE_DATA"));
+        assert!(recompose.is_some(), "recompose record written: {:?}", back.named_objects_dictionary().map(|d| d.entries.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>()));
+    }
+
+    #[test]
+    fn existing_recompose_record_is_kept_when_no_cell_maps() {
+        // A recompose record whose styles carry no cell style map (and with
+        // no roundtrip tables) names no targets by the regeneration rule,
+        // but dropping it loses the record AutoCAD wrote; keep the existing
+        // record while its entries still resolve.
+        use crate::objects::{ObjectType, TableStyle, XRecord, XRecordEntry};
+        let mut doc = CadDocument::new();
+        doc.version = DxfVersion::AC1024;
+        let mut style = TableStyle::new("TSKEPT");
+        style.handle = Handle::from(0x1000u64);
+        let style_handle = style.handle;
+        doc.objects.insert(style_handle, ObjectType::TableStyle(style));
+        // Register the style in the table-style dictionary so the writer emits it.
+        let table_dict = doc
+            .named_objects_dictionary()
+            .and_then(|d| d.get("ACAD_TABLESTYLE"))
+            .expect("table style dictionary");
+        if let Some(ObjectType::Dictionary(dict)) = doc.objects.get_mut(&table_dict) {
+            dict.add_entry("TSKEPT", style_handle);
+        }
+        let root = doc.header.named_objects_dict_handle;
+        let mut record = XRecord::named("ACDB_RECOMPOSE_DATA");
+        record.handle = doc.allocate_handle();
+        record.owner = root;
+        record.reactors = vec![root];
+        record.add_entry(XRecordEntry::int32(90, 1));
+        record.add_entry(XRecordEntry::handle(330, style_handle));
+        let record_handle = record.handle;
+        doc.objects.insert(record_handle, ObjectType::XRecord(record));
+        doc.named_objects_dictionary_mut()
+            .unwrap()
+            .add_entry("ACDB_RECOMPOSE_DATA", record_handle);
+        let dwg = DwgWriter::write_to_vec(&doc).unwrap();
+        let back = crate::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+        let kept = back.named_objects_dictionary().and_then(|d| d.get("ACDB_RECOMPOSE_DATA"));
+        assert!(kept.is_some(), "recompose record kept: {:?}", back.named_objects_dictionary().map(|d| d.entries.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>()));
+        let style_back = back
+            .objects
+            .iter()
+            .find_map(|(h, o)| match o {
+                ObjectType::TableStyle(s) if s.name == "TSKEPT" => Some(*h),
+                _ => None,
+            })
+            .expect("style read back");
+        let entries = match back.objects.get(&kept.unwrap()) {
+            Some(ObjectType::XRecord(r)) => r.entries.clone(),
+            other => panic!("recompose is an XRecord: {other:?}"),
+        };
+        assert!(
+            entries.iter().any(|e| e.code == 330 && e.value.as_handle() == Some(style_back)),
+            "recompose entry still names the style: {entries:?}"
+        );
+    }
+
+    #[test]
+    fn geom_dependency_subent_uses_numeric_form_pre_2013() {
+        // A pre-2013 GeomDependency whose subentity id is written as variable
+        // text is refused on load by DWG TrueView (ErrorStatus=53); the
+        // numeric compact form (leading flag + class code + values) is
+        // accepted at every version. The typed values must round-trip through
+        // the numeric form at AC1024.
+        use crate::objects::{
+            AssocDependency, AssocGeomDependency, AssocPersistentSubentId, AssociativeData,
+            AssociativeObject, ObjectType,
+        };
+        let mut doc = CadDocument::new();
+        doc.version = DxfVersion::AC1024;
+        let mut obj = AssociativeObject::new("ACDBASSOCGEOMDEPENDENCY", "AcDbAssocGeomDependency");
+        obj.handle = Handle::from(0x1000u64);
+        obj.owner = doc.header.named_objects_dict_handle;
+        obj.data = AssociativeData::GeomDependency(AssocGeomDependency {
+            dependency: AssocDependency {
+                class_version: 2,
+                status: 1,
+                is_read_dependency: true,
+                is_write_dependency: true,
+                is_attached_to_object: true,
+                is_delegating_to_owning_action: true,
+                order: -10000,
+                ..Default::default()
+            },
+            class_version: 0,
+            enabled: true,
+            persistent_subent: AssocPersistentSubentId {
+                class_name: "AcDbAssocEdgePersSubentId".into(),
+                dependent_on_compound_object: true,
+                class_code: 3,
+                values: vec![],
+                leading_flag: false,
+            },
+        });
+        doc.objects.insert(obj.handle, ObjectType::Associative(obj));
+        let dwg = DwgWriter::write_to_vec(&doc).unwrap();
+        let back = crate::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+        let read = back
+            .objects
+            .values()
+            .filter_map(|o| match o {
+                ObjectType::Associative(a) => match &a.data {
+                    AssociativeData::GeomDependency(g) => Some(g),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .next()
+            .expect("geom dependency read back");
+        assert_eq!(read.persistent_subent.class_name, "AcDbAssocEdgePersSubentId");
+        assert_eq!(read.persistent_subent.class_code, 3);
+        assert!(read.persistent_subent.dependent_on_compound_object);
+    }
 
     #[test]
     fn unchanged_history_keeps_source_bytes_without_hiding_edits() {

@@ -5850,8 +5850,10 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         // Prompt
         self.writer.write_string(3, &attdef.prompt)?;
 
-        // Tag
-        self.writer.write_string(2, &attdef.tag)?;
+        // Tag: a split pre-2018 multiline ATTDEF keeps its stored first-line
+        // tag even after the public tag was restored from ACAD_MLATT.
+        let tag = attdef.stored_first_tag.as_deref().unwrap_or(&attdef.tag);
+        self.writer.write_string(2, tag)?;
 
         // Attribute flags
         self.writer.write_i16(70, attdef.flags.to_bits() as i16)?;
@@ -6031,8 +6033,10 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
             self.writer.write_byte(280, 0)?;
         }
 
-        // Tag
-        self.writer.write_string(2, &attrib.tag)?;
+        // Tag: a split pre-2018 multiline ATTRIB keeps its stored first-line
+        // tag even after the public tag was restored from ACAD_MLATT.
+        let tag = attrib.stored_first_tag.as_deref().unwrap_or(&attrib.tag);
+        self.writer.write_string(2, tag)?;
 
         // Attribute flags
         self.writer.write_i16(70, attrib.flags.to_bits() as i16)?;

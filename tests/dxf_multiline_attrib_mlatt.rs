@@ -10,7 +10,7 @@ use acadrust::entities::{
 };
 use acadrust::tables::BlockRecord;
 use acadrust::types::{DxfVersion, Handle, Vector3};
-use acadrust::{CadDocument, DxfReader, DxfWriter};
+use acadrust::{CadDocument, DwgReader, DwgWriter, DxfReader, DxfWriter};
 
 fn mtext(value: &str, at: Vector3) -> MText {
     let mut m = MText::with_value(value, at);
@@ -209,4 +209,130 @@ fn r2013_dxf_has_autocad_line_layout() {
         !has("101", "Embedded Object"),
         "R2018 embedded object in an R2013 DXF"
     );
+}
+
+/// Group-2 tags of every entity named `kind`, in file order.
+fn entity_tags(dxf: &str, kind: &str) -> Vec<String> {
+    let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
+    let pairs: Vec<(&str, &str)> = lines
+        .chunks(2)
+        .filter_map(|c| {
+            c.split_first()
+                .map(|(a, b)| (*a, b.first().copied().unwrap_or("")))
+        })
+        .collect();
+    let mut tags = Vec::new();
+    for (i, &(code, value)) in pairs.iter().enumerate() {
+        if code == "0" && value == kind {
+            for &(c, v) in &pairs[i + 1..] {
+                if c == "0" {
+                    break;
+                }
+                if c == "2" {
+                    tags.push(v.to_string());
+                    break;
+                }
+            }
+        }
+    }
+    tags
+}
+
+/// A pre-2018 DWG down-save stores the first ATTRIB line as `<TAG>_001` and
+/// the real tag only in the ACAD_MLATT record; reopening restores the real
+/// tag as the public tag. The second save must store `<TAG>_001` again, not
+/// the public tag (which would drift the file to `<TAG>`, `<TAG>_002`, ...).
+/// The same holds for a position-locked ATTDEF.
+#[test]
+fn second_pre_2018_save_keeps_the_stored_first_tags() {
+    let (mut doc, def, insert) = drawing(DxfVersion::AC1021);
+    if let Some(EntityType::AttributeDefinition(a)) = doc.get_entity_mut(def) {
+        a.lock_position = true;
+    }
+    let dwg = DwgWriter::write_to_vec(&doc).unwrap();
+    let back = DwgReader::from_stream(Cursor::new(dwg)).read().unwrap();
+    // The second save's stored tags are read off the DXF form of the
+    // reopened drawing (the DWG bytes are not text).
+    let dxf = String::from_utf8(DxfWriter::new(&back).write_to_vec().unwrap()).unwrap();
+    let mut attrib_tags = entity_tags(&dxf, "ATTRIB");
+    attrib_tags.sort();
+    assert_eq!(
+        attrib_tags,
+        ["NOTE_001", "NOTE_002", "NOTE_003"],
+        "ATTRIB stored tags drifted on the second save"
+    );
+    let mut attdef_tags = entity_tags(&dxf, "ATTDEF");
+    attdef_tags.sort();
+    assert_eq!(
+        attdef_tags,
+        ["NOTE_001", "NOTE_002"],
+        "locked ATTDEF stored tags drifted on the second save"
+    );
+}
+
+/// The ACAD_MLATT record carries the embedded MTEXT's normal (group 210)
+/// when it is not the default, so a non-default normal survives the
+/// pre-2018 round trip instead of reverting to +Z.
+#[test]
+fn non_default_embedded_normal_survives_acad_mlatt() {
+    let (mut doc, def, insert) = drawing(DxfVersion::AC1027);
+    let normal = Vector3::new(0.0, 0.0, -1.0);
+    if let Some(EntityType::AttributeDefinition(a)) = doc.get_entity_mut(def) {
+        a.embedded_mtext.as_mut().unwrap().normal = normal;
+    }
+    if let Some(EntityType::Insert(i)) = doc.get_entity_mut(insert) {
+        i.attributes[0].embedded_mtext.as_mut().unwrap().normal = normal;
+    }
+    let dxf = String::from_utf8(DxfWriter::new(&doc).write_to_vec().unwrap()).unwrap();
+    let back = DxfReader::from_reader(Cursor::new(dxf.into_bytes()))
+        .unwrap()
+        .read()
+        .unwrap();
+    assert_eq!(
+        attdef(&back, def).embedded_mtext.unwrap().normal,
+        normal,
+        "ATTDEF embedded normal lost"
+    );
+    assert_eq!(
+        attribs(&back, insert)[0].embedded_mtext.clone().unwrap().normal,
+        normal,
+        "ATTRIB embedded normal lost"
+    );
+}
+
+/// The main ATTDEF of a multiline attribute keeps its real tag in the pre-2018
+/// split form unless its position is locked, when AutoCAD tags it `<TAG>_001`
+/// like a multiline ATTRIB's main line; continuation lines keep their
+/// `<TAG>_00n` tags either way.
+#[test]
+fn multiline_attdef_keeps_its_tag_unless_position_locked() {
+    fn attdef_tags(dxf: &str) -> Vec<String> {
+        let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
+        let pairs: Vec<(&str, &str)> = lines.chunks(2).filter_map(|c| c.split_first().map(|(a, b)| (*a, b.first().copied().unwrap_or("")))).collect();
+        let mut tags = Vec::new();
+        for (i, &(code, value)) in pairs.iter().enumerate() {
+            if code == "0" && value == "ATTDEF" {
+                for &(c, v) in &pairs[i + 1..] {
+                    if c == "0" {
+                        break;
+                    }
+                    if c == "2" {
+                        tags.push(v.to_string());
+                        break;
+                    }
+                }
+            }
+        }
+        tags
+    }
+    for (locked, main_tag) in [(false, "NOTE"), (true, "NOTE_001")] {
+        let (mut doc, def, _) = drawing(DxfVersion::AC1027);
+        if let Some(EntityType::AttributeDefinition(a)) = doc.get_entity_mut(def) {
+            a.lock_position = locked;
+        }
+        let dxf = String::from_utf8(DxfWriter::new(&doc).write_to_vec().unwrap()).unwrap();
+        let tags = attdef_tags(&dxf);
+        assert_eq!(tags.first().map(String::as_str), Some(main_tag), "locked: {locked}");
+        assert_eq!(tags.get(1).map(String::as_str), Some("NOTE_002"), "locked: {locked}");
+    }
 }

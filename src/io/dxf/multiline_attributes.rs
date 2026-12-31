@@ -130,6 +130,9 @@ fn add_records(
             0.0,
         ));
     }
+    if m.normal != Vector3::UNIT_Z {
+        entries.push(XRecordEntry::point3d(210, m.normal.x, m.normal.y, m.normal.z));
+    }
     entries.push(XRecordEntry::int16(73, m.line_spacing_style as i16));
     entries.push(XRecordEntry::double(44, m.line_spacing_factor));
     // An attribute that already has an extension dictionary keeps it.
@@ -195,7 +198,12 @@ fn split_attrib(doc: &mut CadDocument, a: &AttributeEntity) -> Vec<AttributeEnti
             line.alignment_point = a.alignment_point + offset;
             line.lock_position = true;
         }
-        line.tag = line_tag(&l.tag, i);
+        line.tag = if i == 0 {
+            a.stored_first_tag.clone().unwrap_or_else(|| line_tag(&l.tag, i))
+        } else {
+            line_tag(&l.tag, i)
+        };
+        line.stored_first_tag = None;
         line.value = text.clone();
         line.is_multiline = false;
         line.mtext_flag = MTextFlag::SingleLine;
@@ -237,7 +245,18 @@ fn split_attdef(doc: &mut CadDocument, a: &AttributeDefinition) -> Vec<Attribute
             line.insertion_point = a.insertion_point + offset;
             line.alignment_point = a.alignment_point + offset;
         }
-        line.tag = line_tag(&l.tag, i);
+        // The main ATTDEF keeps its real tag unless its position is locked:
+        // AutoCAD tags it <TAG>_001 only then (every main ATTRIB is tagged).
+        line.tag = if i == 0 {
+            if a.lock_position {
+                a.stored_first_tag.clone().unwrap_or_else(|| line_tag(&l.tag, i))
+            } else {
+                a.tag.clone()
+            }
+        } else {
+            line_tag(&l.tag, i)
+        };
+        line.stored_first_tag = None;
         line.default_value = text.clone();
         line.is_multiline = false;
         line.mtext_flag = MTextFlag::SingleLine;
@@ -553,6 +572,9 @@ pub(crate) fn merge(doc: &mut CadDocument) {
         drop_objects.extend(line_dictionaries(doc, &record.others));
         drop_lines.extend(&record.others);
         if let Some(EntityType::AttributeDefinition(a)) = doc.get_entity_mut(handle) {
+            if a.tag != record.tag {
+                a.stored_first_tag = Some(a.tag.clone());
+            }
             a.tag = record.tag;
             a.default_value = record.mtext.value.clone();
             a.mtext_flag = MTextFlag::from_value(record.kind);
@@ -592,6 +614,9 @@ pub(crate) fn merge(doc: &mut CadDocument) {
             }
             gone.extend(record.others.iter().copied());
             let a = &mut insert.attributes[n];
+            if a.tag != record.tag {
+                a.stored_first_tag = Some(a.tag.clone());
+            }
             a.tag = record.tag;
             a.value = record.mtext.value.clone();
             a.mtext_flag = MTextFlag::from_value(record.kind);

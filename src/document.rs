@@ -5227,12 +5227,18 @@ impl CadDocument {
                 match entity {
                     EntityType::AttributeDefinition(a) => {
                         if let Some(tag) = multiline_tags.get(&a.common.handle) {
+                            if a.tag != *tag {
+                                a.stored_first_tag = Some(a.tag.clone());
+                            }
                             a.tag = tag.clone();
                         }
                     }
                     EntityType::Insert(i) => {
                         for a in &mut i.attributes {
                             if let Some(tag) = multiline_tags.get(&a.common.handle) {
+                                if a.tag != *tag {
+                                    a.stored_first_tag = Some(a.tag.clone());
+                                }
                                 a.tag = tag.clone();
                             }
                         }
