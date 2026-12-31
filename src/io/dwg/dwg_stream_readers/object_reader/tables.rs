@@ -1185,7 +1185,7 @@ pub fn read_dimstyle(
         dimltype_handle: 0,
         dimltex1_handle: 0,
         dimltex2_handle: 0,
-        dimfxl: 0.0,
+        dimfxl: 1.0,
         dimjogang: 0.0,
         dimtfill: 0,
         dimtfillclr: Color::from_index(0),
