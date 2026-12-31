@@ -358,7 +358,11 @@ impl<'a> DwgObjectWriter<'a> {
         for location in item.location {
             self.writer.write_bit_long(location);
         }
-        self.writer.write_bit_long(item.flags);
+        // The first handle is always stored below, so set its 0x08 flag:
+        // readers (including older ones) take the first slot only when
+        // the flag is set, and files with only 0x10 store just the second.
+        let flags = item.flags | 0x08;
+        self.writer.write_bit_long(flags);
         if item.uses_default_transform {
             self.writer.write_3bit_double(item.x_direction);
         } else {
@@ -375,7 +379,7 @@ impl<'a> DwgObjectWriter<'a> {
             DwgReferenceType::SoftPointer,
             item.first_handle.unwrap_or(Handle::NULL),
         );
-        if item.flags & 0x10 != 0 {
+        if flags & 0x10 != 0 {
             self.write_assoc_handle(
                 DwgReferenceType::SoftPointer,
                 item.second_handle.unwrap_or(Handle::NULL),
